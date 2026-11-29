@@ -32,6 +32,7 @@ from core.filtro_segredos import detectar_segredos
 from core import imagem_web
 from core import capacidades
 from core import galeria
+from core.memory import learner, manager, storage
 
 
 from core.llm_erros import (
@@ -630,6 +631,8 @@ NAO_E_PEDIDO_IMAGEM = re.compile(
 )
 
 
+
+
 def eh_pedido_de_imagem(texto: str) -> bool:
     """Pedido direto de imagem. Em texto longo, olha só a última linha
     (onde fica o pedido); ignora mensagens com código."""
@@ -723,6 +726,113 @@ class Brain:
                 if nome and len(nome) >= 4 and all(p in palavras for p in nome.split()):
                     return True
         return False
+    
+    
+    def _aprender_memorias(
+        self,
+        user_input: str,
+        resposta: str,
+        sessao: ChatSession,
+        simular: bool = False,
+    ) -> dict:
+        """
+        Extrai, classifica e persiste memórias duradouras.
+
+        A aprendizagem é independente da resposta principal:
+        falhas neste processo não devem interromper a conversa.
+        """
+
+        resultado = {
+            "extraidas": 0,
+            "salvas": 0,
+            "atualizadas": 0,
+            "duplicadas": 0,
+            "complementares": 0,
+            "contradicoes": 0,
+            "irrelevantes": 0,
+            "erros": 0,
+        }
+
+        if sessao.restrito:
+            return resultado
+
+        if not isinstance(user_input, str) or not user_input.strip():
+            return resultado
+
+        if not isinstance(resposta, str) or not resposta.strip():
+            return resultado
+
+        try:
+            analise = learner.analisar_conversa(
+                [
+                    {"role": "user", "content": user_input},
+                    {"role": "assistant", "content": resposta},
+                ],
+                source_id=sessao.chat_id,
+            )
+
+            memorias = analise.get("memorias", [])
+            resultado["extraidas"] = len(memorias)
+
+        except Exception as e:
+            print(f"[memória inteligente] erro na extração: {e}")
+            resultado["erros"] += 1
+            return resultado
+
+        for memoria in memorias:
+
+            try:
+                decisao = manager.analisar_memoria(memoria)
+                relacao = decisao.get("relation")
+                memoria_id = decisao.get("related_memory_id")
+                
+                if simular:
+                    resultado["simuladas"] = resultado.get("simuladas", 0) + 1
+                    print(
+                        f"[memória inteligente][SIMULAÇÃO] "
+                        f"{relacao} | memória relacionada: {memoria_id}"
+                    )
+                    continue
+
+                if relacao == "NEW":
+                    storage.salvar(memoria)
+                    resultado["salvas"] += 1
+
+                elif relacao == "COMPLEMENT":
+                    storage.salvar(memoria)
+                    resultado["complementares"] += 1
+
+                elif relacao == "UPDATE":
+                    if not memoria_id:
+                        raise ValueError(
+                            "UPDATE sem identificador da memória relacionada."
+                        )
+
+                    storage.substituir(memoria_id, memoria)
+                    resultado["atualizadas"] += 1
+
+                elif relacao == "DUPLICATE":
+                    resultado["duplicadas"] += 1
+
+                elif relacao == "CONTRADICTION":
+                    resultado["contradicoes"] += 1
+
+                elif relacao == "IRRELEVANT":
+                    resultado["irrelevantes"] += 1
+
+                else:
+                    raise ValueError(
+                        f"Relação desconhecida: {relacao}"
+                    )
+
+            except Exception as e:
+                resultado["erros"] += 1
+                print(f"[memória inteligente] erro ao processar memória: {e}")
+
+        print(f"[memória inteligente] {resultado}")
+
+        return resultado
+
 
     # ----------------------------------------------------------
     # EDIÇÃO DA MEMÓRIA FIXA (memory.json)
@@ -1502,6 +1612,11 @@ class Brain:
         legenda = "; ".join(
             f"Imagem {i} = {r[:150]}" for i, r in enumerate(rotulos, 1)
         )
+        print(
+            "[galeria] comparando:",
+            [(it["imagem_id"][:8], it["origem"], (it["descricao"] or "")[:70])
+             for it in escolhidas],
+        )
         pedido = (
             f"{mensagem}\n\n(Anexei {len(urls)} imagem(ns) da minha galeria, nesta "
             f"ordem: {legenda}.)"
@@ -1577,7 +1692,10 @@ class Brain:
 
         # Roteador: uma única chamada por mensagem. Código (```) não passa por ele.
         decisao_busca = None
-        if capacidades.perguntou_sobre_capacidades(mensagem_para_ia):
+        if (
+            capacidades.perguntou_sobre_capacidades(mensagem_para_ia)
+            or capacidades.perguntou_sobre_identidade(mensagem_para_ia)
+        ):
             decisao_busca = {"acao": "nenhuma", "busca": False}
         elif tarefa != "conversa":
             # Conteúdo grande ou continuação dele: o roteador só atrapalharia.
@@ -1811,16 +1929,6 @@ class Brain:
                     self._finalizar(sessao, message, resposta_final)
                     return resposta_final
 
-        if modulo == "identidade":
-            if "se apresente" in original_message or "apresente" in original_message:
-                resposta_final = self.personality.aplicar(apresentar())
-            else:
-                resposta_final = self.personality.aplicar(
-                    f"Eu sou {obter_nome()}, uma assistente criada por {obter_criador()}."
-                )
-            self._finalizar(sessao, message, resposta_final)
-            return resposta_final
-
         if modulo == "calculo":
             expression = (
                 processed_message.replace("calcule", "").replace("quanto e", "").strip()
@@ -1839,42 +1947,6 @@ class Brain:
             self._finalizar(sessao, message, resposta_final)
             return resposta_final
 
-        # --------------------------------------------------
-        # RESPOSTAS FIXAS
-        # --------------------------------------------------
-
-        if "quem sou eu" in original_message:
-            resposta_final = self.personality.aplicar(
-                f"Você é {obter_usuario()}, meu usuário."
-            )
-            self._finalizar(sessao, message, resposta_final)
-            return resposta_final
-
-        if len(original_message.split()) <= 6 and ("quem e voce" in original_message or "quem e vc" in original_message):
-            resposta_final = self.personality.aplicar(
-                f"Eu sou {obter_nome()}, uma assistente criada por {obter_criador()}."
-            )
-            self._finalizar(sessao, message, resposta_final)
-            return resposta_final
-
-        if len(original_message.split()) <= 6 and "quem te criou" in original_message:
-            resposta_final = self.personality.aplicar(
-                f"Eu fui criada por {obter_criador()}."
-            )
-            self._finalizar(sessao, message, resposta_final)
-            return resposta_final
-
-        if (
-            "qual e o seu proposito" in original_message
-            or "qual seu proposito" in original_message
-        ):
-            resposta_final = self.personality.aplicar(
-                "Meu propósito é te ajudar, aprender com você e facilitar suas tarefas no dia a dia."
-            )
-            self._finalizar(sessao, message, resposta_final)
-            return resposta_final
-            
-            
         # --------------------------------------------------
         # BUSCA NA WEB — padrão para qualquer fato (roteador)
         # --------------------------------------------------
@@ -1919,7 +1991,7 @@ class Brain:
         # --------------------------------------------------
         # FALLBACK FINAL — IA com contexto seletivo
         # --------------------------------------------------
-        return self._responder_com_llm(
+        resposta = self._responder_com_llm(
             sessao,
             mensagem_original,
             mensagem_para_ia,
@@ -1928,6 +2000,16 @@ class Brain:
             ferramentas=True,
             tarefa=tarefa,
         )
+
+        if resposta:
+            self._aprender_memorias(
+            mensagem_original,
+            resposta,
+            sessao,
+            simular=True,
+        )
+
+        return resposta
 
     # ----------------------------------------------------------
     # FINALIZAÇÃO — STM
