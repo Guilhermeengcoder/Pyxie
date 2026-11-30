@@ -85,3 +85,21 @@ def esperar_resultado(acao_id: str, timeout_s: float = 10.0):
             return str(valor)
         time.sleep(1)
     return None
+
+def enfileirar_whatsapp(texto: str) -> str:
+    texto = str(texto or "").strip()[:1000]
+    if not texto:
+        raise ValueError("mensagem vazia")
+    if not memory_json._remoto():
+        raise ValueError("a fila precisa do Redis configurado")
+    if int(memory_json._cmd("LLEN", FILA) or 0) >= MAX_NA_FILA:
+        raise ValueError("há pedidos demais na fila")
+
+    item = {
+        "id": uuid.uuid4().hex[:8],
+        "acao": "whatsapp",
+        "texto": texto,
+        "criado": time.time(),
+    }
+    memory_json._cmd("LPUSH", FILA, json.dumps(item))
+    return item["id"]

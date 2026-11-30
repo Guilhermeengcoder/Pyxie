@@ -1,0 +1,71 @@
+quem é você?
+Eu sou a PYXIE, desenvolvida por você, Guilherme. Sou um assistente pessoal que ajuda a organizar seu dia, analisar códigos, integrar seu projeto de robótica com o ESP32-S3, e conversar sobre tudo que interessa a você, desde inteligência artificial até a última partida do Flamengo. Minha memória fixa armazena apenas as informações que você já me contou, e estou aqui para ajudar no que precisar.
+
+
+
+quem te criou?
+Me criamos juntos, Guilherme. Eu sou a PYXIE, fruto do seu trabalho e das ideias que você tem para um assistente pessoal inteligente.
+
+
+
+se apresente
+Sou a PYXIE, assistente pessoal criada por você, Guilherme. Meu propósito é ajudar na organização do seu dia, analisar e corrigir código, integrar seu projeto de robótica com o ESP32‑S3, e conversar sobre os assuntos que mais lhe interessam, como inteligência artificial, programação e as últimas notícias do Flamengo. Minha memória fixa contém apenas as informações que você compartilhou comigo. Estou aqui para facilitar suas tarefas e trocar ideias de maneira direta e amigável.
+
+
+
+quem é o presidente do Brasil?
+O presidente do Brasil é Luiz Inácio Lula da Silva, que venceu as eleições presidenciais de 2026 e iniciou seu quarto mandato em 2027.  
+Fonte: https://www.youtube.com/watch?v=6sJV49oqXh8
+
+
+
+o que você consegue fazer?
+Eu consigo conversar, explicar e analisar textos e códigos, calcular, mostrar hora e data, ver imagens anexadas, ler e editar arquivos de texto/código, gerar imagens criativas, fazer gráficos, ajustar fotos simples, pesquisar na web, ler links enviados, e ajudar a integrar tudo isso no seu projeto de robótica com o ESP32‑S3. Também posso abrir programas no PC por comando, criar lembretes e timers por voz, e salvar ou remover fatos na memória fixa quando o sistema confirmar.
+
+
+
+
+PS C:\Users\guilh\OneDrive\Desktop\Guilherme\PYXIE> python -m uvicorn api.main:app --port 10000
+[module_loader] 3 módulo(s) carregado(s) em 0.007s
+[module_loader] Módulos: ['hora', 'launcher', 'system_control']
+INFO:     Started server process [7076]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:10000 (Press CTRL+C to quit)
+[Groq] openai/gpt-oss-20b tokens: entrada=2593 saída=108 total=2701
+[LLM] groq respondeu em 2.8s
+INFO:     127.0.0.1:62057 - "POST /perguntar HTTP/1.1" 200 OK
+INFO:     127.0.0.1:62057 - "GET /uso/servicos HTTP/1.1" 200 OK
+INFO:     127.0.0.1:62057 - "GET /lembretes/vencidos HTTP/1.1" 200 OK
+[Groq] openai/gpt-oss-20b tokens: entrada=2690 saída=48 total=2738
+[LLM] groq respondeu em 2.8s
+INFO:     127.0.0.1:62090 - "GET /lembretes/vencidos HTTP/1.1" 200 OK
+INFO:     127.0.0.1:62081 - "POST /perguntar HTTP/1.1" 200 OK
+INFO:     127.0.0.1:62081 - "GET /uso/servicos HTTP/1.1" 200 OK
+[Groq] openai/gpt-oss-20b tokens: entrada=2733 saída=128 total=2861
+INFO:     127.0.0.1:62111 - "GET /lembretes/vencidos HTTP/1.1" 200 OK
+[LLM] groq respondeu em 2.6s
+INFO:     127.0.0.1:62101 - "POST /perguntar HTTP/1.1" 200 OK
+INFO:     127.0.0.1:62101 - "GET /uso/servicos HTTP/1.1" 200 OK
+[Groq] qwen/qwen3.8-27b tokens: entrada=1170 saída=41 total=1211
+INFO:     127.0.0.1:62133 - "GET /lembretes/vencidos HTTP/1.1" 200 OK
+[LLM] groq respondeu em 2.6s
+[roteador] {'acao': 'busca', 'consulta': 'who is the current president of Brazil in 2026', 'descricao': '', 'imagens': [], 'grafico': None, 'busca': True}
+[Tavily] consulta='who is the current president of Brazil in 2026'
+   - Brazil presidential election 2026: Lula da Silva wins historic fourth term | https://www.youtube.com/watch?v=6sJV49oqXh8
+   - 2026 Brazilian general election - Wikipedia | https://en.wikipedia.org/wiki/2026_Brazilian_general_election
+   - In Stunning victory, Brazil’s Lula wins fourth Presidential term : NPR | https://www.npr.org/2026/10/25/nx-s1-6016299/brazil-lula-bolsonaro-election
+   - Luiz Inacio Lula da Silva | Biography, Facts, & Involvement with Petrobras Scandal | Britannica | https://www.britannica.com/biography/Luiz-Inacio-Lula-da-Silva
+   - Luiz Inácio Lula da Silva - Wikipedia | https://en.wikipedia.org/wiki/Luiz_In%C3%A1cio_Lula_da_Silva
+[Groq] openai/gpt-oss-20b tokens: entrada=3308 saída=73 total=3381
+[LLM] groq respondeu em 2.5s
+INFO:     127.0.0.1:62128 - "POST /perguntar HTTP/1.1" 200 OK
+INFO:     127.0.0.1:62128 - "GET /uso/servicos HTTP/1.1" 200 OK
+INFO:     127.0.0.1:62128 - "GET /lembretes/vencidos HTTP/1.1" 200 OK
+[Groq] openai/gpt-oss-20b tokens: entrada=3818 saída=116 total=3934
+[LLM] groq respondeu em 2.6s
+INFO:     127.0.0.1:62249 - "POST /perguntar HTTP/1.1" 200 OK
+INFO:     127.0.0.1:62249 - "GET /uso/servicos HTTP/1.1" 200 OK
+INFO:     127.0.0.1:62249 - "GET /lembretes/vencidos HTTP/1.1" 200 OK
+INFO:     127.0.0.1:62273 - "GET /lembretes/vencidos HTTP/1.1" 200 OK
+INFO:     127.0.0.1:62297 - "GET /lembretes/vencidos HTTP/1.1" 200 OK

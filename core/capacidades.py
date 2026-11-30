@@ -47,7 +47,10 @@ def _modelos() -> dict:
         "live": os.getenv("GEMINI_LIVE_MODEL", "gemini-3.8-live"),
         "roteador": os.getenv("GROQ_MODEL_ROTEADOR", "qwen/qwen3.8-27b"),
         "imagem": os.getenv(
-            "CLOUDFLARE_MODELO_IMAGEM", "@cf/bytedance/stable-diffusion-xl-lightning"
+            "CLOUDFLARE_MODELO_IMAGEM", "@cf/black-forest-labs/flux-1-schnell"
+        ),
+        "edicao": os.getenv(
+            "CLOUDFLARE_MODELO_EDICAO", "@cf/black-forest-labs/flux-2-klein-9b"
         ),
     }
 
@@ -63,7 +66,7 @@ _PERGUNTA = re.compile(
     r"|\b(pra|para) que voce serve\b"
     r"|\bsuas? (capacidades|funcoes|funcionalidades|habilidades|ferramentas|limitacoes|recursos)\b"
     r"|\bcomo voce (funciona|foi (feita|criada|construida|programada))\b"
-    r"|\b(que|quais) (modelos?|apis?|bibliotecas?|tecnologias?)( de ia)? (voce )?(usa|utiliza|tem)\b"
+    r"|\b(que|quais|qual) (modelos?|apis?|bibliotecas?|tecnologias?)( de ia)? (voce )?(usa|utiliza|tem)\b"
     r"|\bvoce (usa|utiliza) (groq|gemini|tavily|firecrawl|cloudflare|redis)\b"
 )
 
@@ -71,6 +74,17 @@ _PERGUNTA = re.compile(
 def perguntou_sobre_capacidades(texto) -> bool:
     t = _norm(texto).strip()
     return bool(t) and len(t) <= 300 and bool(_PERGUNTA.search(t))
+
+
+_IDENTIDADE = re.compile(
+    r"\b(quem (e|eh) (voce|vc)|quem te (criou|fez|programou|desenvolveu)|"
+    r"qual (e )?(o )?seu nome|se apresente|quem sou eu)\b"
+)
+
+
+def perguntou_sobre_identidade(texto) -> bool:
+    t = _norm(texto).strip()
+    return bool(t) and len(t) <= 120 and bool(_IDENTIDADE.search(t))
 
 
 # ---------------- CHAT ----------------
@@ -94,6 +108,8 @@ def _resumo_chat() -> str:
         imgs.append("mostrar fotos reais da internet")
     imgs.append("fazer gráficos de barras, linha e pizza")
     imgs.append("fazer ajustes simples em imagens (cortar, girar, espelhar, redimensionar, brilho, contraste, preto e branco etc.)")
+    if _tem("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"):
+        imgs.append("editar imagens com IA, como remover um objeto ou mudar uma cor (a IA pode alterar outros detalhes)")
     L.append("- " + _juntar(imgs).capitalize() + ": o sistema faz isso quando a pessoa pede.")
 
     L.append("- Guardar fatos na memória fixa (só com o Groq ativo) e manter projetos.")
@@ -134,11 +150,11 @@ def _detalhe_chat() -> str:
     return f"""
 DETALHES SOBRE VOCÊ (use só porque a pergunta é sobre o que você faz ou como funciona; responda com naturalidade, em primeira pessoa, no tamanho que a pergunta pedir):
 Como funciono por baixo:
-- Texto: modelo {m['texto']} no Groq. O {m['roteador']} (Groq) é o roteador: decide se o pedido é busca, imagem ou gráfico, e também faz tarefas internas (comentário de gráfico, prompt de imagem). O Gemini ({m['gemini']}) só entra em pedidos muito grandes. O Gemini nunca recebe minha memória fixa.- Pesquisa: Tavily. Leitura de links e páginas: Firecrawl. Fotos reais: busca de imagens do Tavily, baixadas e montadas no servidor com a biblioteca Pillow (colagem quando há vários itens).
+- Texto: modelo {m['texto']} no Groq. O {m['roteador']} (Groq) é o roteador: decide se o pedido é busca, imagem ou gráfico, e também faz tarefas internas (comentário de gráfico, prompt de imagem). O Gemini ({m['gemini']}) só entra em pedidos muito grandes. O Gemini nunca recebe minha memória fixa.\n- Pesquisa: Tavily. Leitura de links e páginas: Firecrawl. Fotos reais: busca de imagens do Tavily, baixadas e montadas no servidor com a biblioteca Pillow (colagem quando há vários itens).
 - Imagens geradas: Cloudflare Workers AI, modelo {m['imagem']}, SÓ para imagens artísticas; pode errar anatomia, mãos e textos. Gráficos nunca usam Cloudflare.
-- Edição de arquivos: o modelo devolve uma lista de trocas (trecho antigo -> novo) que o código aplica; o usuário baixa o resultado. Edição de imagem: ajustes simples com Pillow (cortar, girar, espelhar, redimensionar, brilho, contraste, saturação, nitidez, preto e branco, sépia, negativo, desfoque); edição criativa (remover objeto, mudar cor) ainda não faço.- Gráficos: desenhados no servidor com matplotlib; as contas (como a sobra) são feitas pelo código, não pelo modelo.
+- Edição de arquivos: o modelo devolve uma lista de trocas (trecho antigo -> novo) que o código aplica; o usuário baixa o resultado. Edição de imagem: ajustes simples com Pillow (cortar, girar, espelhar, redimensionar, brilho, contraste, saturação, nitidez, preto e branco, sépia, negativo, desfoque); edição criativa (remover objeto, mudar cor) por IA, com Cloudflare Workers AI, modelo {m['edicao']}: é regeneração guiada, então pode mudar outros detalhes da imagem; a foto sai para a Cloudflare e conta no mesmo limite diário das imagens geradas.- Gráficos: desenhados no servidor com matplotlib; as contas (como a sobra) são feitas pelo código, não pelo modelo.
 - Memória fixa: Upstash Redis. Projetos (instruções, arquivos, histórico): Postgres no Neon. Conversas em andamento: arquivos no servidor, que podem sumir quando o servidor reinicia.
-- Voz: Gemini Live ({m['live']}) via WebSocket; sou eu mesma falando. Quando precisa de fato, pesquisa, cálculo ou imagem, a voz me chama (meu lado de texto) e fala o resultado, que costuma ser curto. O que falamos por voz entra no histórico desta conversa, então posso retomar no texto ("o que falamos por voz?"). Por voz eu não vejo imagens, não uso a memória fixa e não abro projetos; isso fica para o chat de texto. Só a voz cria timers e lembretes e abre programas.- Lembretes: guardados no Redis e entregues pela voz ou pelo chat com a aba aberta. Timers só existem durante a conversa por voz.
+- Voz: Gemini Live ({m['live']}) via WebSocket; sou eu mesma falando. Quando precisa de fato, pesquisa, cálculo ou imagem, a voz me chama (meu lado de texto) e fala o resultado, que costuma ser curto. O que falamos por voz entra no histórico desta conversa, então posso retomar no texto ("o que falamos por voz?"). Por voz eu não vejo imagens, não uso a memória fixa e não abro projetos; isso fica para o chat de texto. Só a voz cria timers e lembretes e abre programas.\n- Lembretes: guardados no Redis e entregues pela voz ou pelo chat com a aba aberta. Timers só existem durante a conversa por voz.
 - Programas no PC: um agente no computador do usuário lê uma fila no Redis e abre só programas de uma lista fixa (Chrome, Spotify, VS Code, Edge, Bloco de Notas, Calculadora). Não executo comandos livres.
 - Servidor FastAPI no Render; interface em HTML, CSS e JavaScript; a leitura de respostas em voz alta usa a voz do navegador.
 O que não faço:
@@ -149,7 +165,8 @@ O que não faço:
 - Por voz não uso a memória fixa nem funciono dentro de projetos; só uma conversa de voz por vez.
 - Criar lembretes e timers só por voz; no chat de texto eu mostro o aviso quando chega.
 - Só sei o que é atual quando pesquiso, e a pesquisa pode falhar.
-Nunca cite chaves de acesso nem números de limites de uso.""".strip()
+- Armazenamento: conversas em arquivos no servidor, galeria de imagens e projetos no Postgres (Neon), memória fixa no Redis. Não afirme nada sobre privacidade além disso.
+Nunca cite chaves de acesso nem números de limites de uso. Use só o que está nesta lista: não cite Git, GitHub nem outras ferramentas que não apareçam aqui.""".strip()
 
 
 def bloco_chat(comando: str = "") -> str:

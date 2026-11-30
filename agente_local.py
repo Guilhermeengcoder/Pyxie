@@ -32,6 +32,34 @@ def processar(bruto: str):
     def responder(texto):
         memory_json._cmd("SET", acoes.PREFIXO_RESULTADO + acao_id, texto, "EX", 60)
 
+    if item.get("acao") == "whatsapp":
+        if time.time() - float(item.get("criado", 0)) > acoes.VALIDADE_S:
+            responder("erro: o pedido expirou")
+            return
+        from core import whatsapp_local
+        ok, motivo = whatsapp_local.enviar(item.get("texto", ""))
+        print(f"[agente] whatsapp: {'ok' if ok else motivo}")
+        responder("ok" if ok else f"erro: {motivo}")
+        return
+
+    if item.get("acao") != "abrir":
+        responder("erro: ação não permitida")
+        return
+
+    alvo = item.get("alvo")
+    if alvo not in acoes.PROGRAMAS:           # confere de novo, mesmo vindo do servidor
+        responder("erro: programa não permitido")
+        return
+
+    if time.time() - float(item.get("criado", 0)) > acoes.VALIDADE_S:
+        print(f"[agente] pedido velho descartado: {alvo}")
+        responder("erro: o pedido expirou")
+        return
+
+    resposta = launcher._abrir(alvo)
+    print(f"[agente] {alvo}: {resposta}")
+    responder("ok" if str(resposta).startswith("Abrindo") else f"erro: {resposta}")
+
     if item.get("acao") != "abrir":
         responder("erro: ação não permitida")
         return

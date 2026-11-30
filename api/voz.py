@@ -219,6 +219,27 @@ async def _do_navegador(ws: WebSocket, sessao_live):
             await sessao_live.send_realtime_input(audio_stream_end=True)
         elif cmd.get("texto"):
             await sessao_live.send_realtime_input(text=str(cmd["texto"])[:2000])
+            
+async def _t_enviar_whatsapp(args, ctx):
+    texto = str(args.get("texto") or "").strip()
+    if not texto:
+        return "Não entendi o que enviar.", False, None
+    try:
+        if not await asyncio.to_thread(acoes.agente_ativo):
+            return "O agente do computador não está ligado, então não consigo enviar agora.", False, None
+        acao_id = await asyncio.to_thread(acoes.enfileirar_whatsapp, texto)
+        resultado = await asyncio.to_thread(acoes.esperar_resultado, acao_id, 40.0)
+    except ValueError as e:
+        return f"Não consegui pedir: {e}.", False, None
+    except Exception as e:
+        print(f"[voz] erro whatsapp: {e!r}")
+        return "Não consegui falar com o computador agora.", False, None
+
+    if resultado == "ok":
+        return "Mensagem enviada no seu grupo do WhatsApp.", False, None
+    if resultado is None:
+        return "Mandei enviar, mas o computador ainda não confirmou.", False, None
+    return f"Não consegui enviar: {resultado}.", False, None
 
 
 async def _t_hora(args, ctx):
@@ -365,6 +386,7 @@ FERRAMENTAS = {
     "listar_lembretes": _t_listar_lembretes,
     "cancelar_lembrete": _t_cancelar_lembrete,
     "abrir_programa": _t_abrir_programa,
+    "enviar_whatsapp": _t_enviar_whatsapp,
 }
 
 
@@ -579,3 +601,4 @@ async def voz(ws: WebSocket):
 _declaradas = {d.name for d in live.ferramentas_pyxie().function_declarations}
 if _declaradas != set(FERRAMENTAS):
     print(f"[voz] AVISO: ferramentas e declarações divergem: {_declaradas ^ set(FERRAMENTAS)}")
+    

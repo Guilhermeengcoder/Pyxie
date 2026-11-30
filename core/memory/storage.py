@@ -7,6 +7,7 @@
 # =============================================================
 
 import json
+import re
 
 from core import db
 from core.memory.models import (
@@ -15,6 +16,17 @@ from core.memory.models import (
     MemoryStatus,
 )
 
+
+_IGNORAR = {"para", "com", "como", "sobre", "isso", "esse", "essa", "usuario",
+            "projeto", "quando", "onde", "porque", "tambem", "muito"}
+
+
+def _consulta_or(texto: str, maximo: int = 12) -> str:
+    termos = []
+    for t in re.findall(r"\w{4,}", str(texto or "").lower()):
+        if t not in _IGNORAR and t not in termos:
+            termos.append(t)
+    return " | ".join(termos[:maximo])
 
 # =============================================================
 # AUXILIARES
@@ -267,6 +279,11 @@ def buscar_por_texto(
 
     if not termo:
         return []
+    
+    consulta_txt = _consulta_or(termo)
+
+    if not consulta_txt:
+        return []
 
     if (
         isinstance(limite, bool)
@@ -284,7 +301,7 @@ def buscar_por_texto(
         """
     ]
 
-    parametros = [termo]
+    parametros = [consulta_txt]
 
     if categoria is not None:
         condicoes.append("category = %s")
@@ -296,7 +313,7 @@ def buscar_por_texto(
 
     sql = f"""
         WITH consulta AS (
-            SELECT plainto_tsquery('simple', %s) AS termo
+            SELECT to_tsquery('simple', %s) AS termo
         )
         SELECT {_COLUNAS}
         FROM memory_records, consulta

@@ -15,13 +15,24 @@ import os
 import re
 
 from core import usage_groq
-from modules.groq_ai import client, _montar_prompt, traduzir_erro_groq
+from modules.groq_ai import client, traduzir_erro_groq
 from core.usage import registrar_headers
 from core.llm_erros import ErroLLM
 
 GROQ_VISION_MODEL = os.getenv("GROQ_VISION_MODEL", "qwen/qwen3.8-27b")
 
-MAX_TOKENS_RESPOSTA = 1400
+MAX_TOKENS_RESPOSTA = 1000
+
+
+def _prompt_visao(pergunta: str, memoria: str) -> str:
+    memoria = (memoria or "")[-1200:]
+    return (
+        "Você é a PYXIE, assistente pessoal criada por Guilherme. "
+        "Responda em português, de forma direta e amigável, com base no que "
+        "vê na(s) imagem(ns). Não use marcações [[...]].\n\n"
+        f"### Histórico\n{memoria or 'Início da conversa.'}\n\n"
+        f"### Usuário\n{pergunta}\n\n### PYXIE"
+    )
 
 
 def perguntar_groq_imagem(comando: str, imagem_data_url: str, memoria: str = "") -> str:
@@ -34,11 +45,12 @@ def perguntar_groq_imagem(comando: str, imagem_data_url: str, memoria: str = "")
     """
     pergunta = (comando or "").strip() or "Descreva o que você vê nesta imagem."
 
-    imagens = (
-        list(imagem_data_url)
-        if isinstance(imagem_data_url, (list, tuple))
-        else [imagem_data_url]
-    )
+    if isinstance(imagem_data_url, (list, tuple)):
+        imagens = list(imagem_data_url)
+    elif isinstance(imagem_data_url, str):
+       imagens = [imagem_data_url]
+    else:
+        imagens = []
 
     pergunta += (
         f"\n(O usuário anexou {len(imagens)} imagem(ns). Responda com base no que você "
@@ -46,7 +58,7 @@ def perguntar_groq_imagem(comando: str, imagem_data_url: str, memoria: str = "")
         "final, limpa e sem autocorreções, entre <resposta> e </resposta>.)"
     )
 
-    prompt = _montar_prompt(pergunta, memoria)
+    prompt = _prompt_visao(pergunta, memoria)
 
     conteudo = [{"type": "text", "text": prompt}] + [
         {"type": "image_url", "image_url": {"url": u}} for u in imagens

@@ -1,5 +1,6 @@
 import os
 import secrets
+import uuid
 from typing import List, Literal, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException
@@ -25,6 +26,7 @@ from core.filtro_segredos import detectar_segredos
 from api import voz
 from core import resumo_arquivo
 from core import reminder
+from core.memory import storage as memoria_storage
 
 
 # Sem /docs nem /openapi.json públicos: não mostram o mapa da API a estranhos.
@@ -526,6 +528,46 @@ def lembretes_vencidos():
     except Exception as e:
         print(f"[lembretes] {e}")
         return {"lembretes": []}
+    
+def _uuid_ou_400(valor: str) -> str:
+    try:
+        return str(uuid.UUID(valor))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Identificador inválido.")
+
+
+@app.get("/memorias", dependencies=[Depends(exigir_token)])
+def listar_memorias(
+    categoria: Optional[str] = None,
+    status: Optional[str] = "active",
+    limite: int = 100,
+):
+    try:
+        itens = memoria_storage.listar(
+            categoria=categoria or None,
+            status=status or None,
+            limite=max(1, min(limite, 500)),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        print(f"[memorias] {e}")
+        raise HTTPException(status_code=503, detail="Banco de dados indisponível.")
+    return [m.to_dict() for m in itens]
+
+
+@app.post("/memorias/{memoria_id}/arquivar", dependencies=[Depends(exigir_token)])
+def arquivar_memoria(memoria_id: str):
+    if not memoria_storage.arquivar(_uuid_ou_400(memoria_id)):
+        raise HTTPException(status_code=404, detail="Lembrança não encontrada.")
+    return {"ok": True}
+
+
+@app.delete("/memorias/{memoria_id}", dependencies=[Depends(exigir_token)])
+def excluir_memoria(memoria_id: str):
+    if not memoria_storage.excluir(_uuid_ou_400(memoria_id)):
+        raise HTTPException(status_code=404, detail="Lembrança não encontrada.")
+    return {"ok": True}
     
 app.include_router(voz.router)
 

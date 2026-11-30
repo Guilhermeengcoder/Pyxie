@@ -69,3 +69,101 @@ CREATE TABLE IF NOT EXISTS galeria (
 );
 
 CREATE INDEX IF NOT EXISTS idx_galeria_criada ON galeria (criada_em DESC);
+
+
+-- =============================================================
+-- MEMÓRIA INTELIGENTE DA PYXIE
+-- =============================================================
+
+CREATE TABLE IF NOT EXISTS memory_records (
+    id UUID PRIMARY KEY,
+
+    content TEXT NOT NULL
+        CHECK (length(trim(content)) > 0),
+
+    category TEXT NOT NULL DEFAULT 'other'
+        CHECK (category IN (
+            'profile',
+            'preference',
+            'personal_context',
+            'project',
+            'technical_interest',
+            'event',
+            'relationship',
+            'decision',
+            'other'
+        )),
+
+    origin TEXT NOT NULL DEFAULT 'conversation'
+        CHECK (origin IN (
+            'explicit_user',
+            'conversation',
+            'project',
+            'imported'
+        )),
+
+    source_id TEXT,
+
+    confidence DOUBLE PRECISION NOT NULL DEFAULT 0.8
+        CHECK (confidence >= 0 AND confidence <= 1),
+
+    importance SMALLINT NOT NULL DEFAULT 3
+        CHECK (importance BETWEEN 1 AND 5),
+
+    status TEXT NOT NULL DEFAULT 'active'
+        CHECK (status IN (
+            'active',
+            'superseded',
+            'archived'
+        )),
+
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_accessed_at TIMESTAMPTZ,
+
+    tags TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
+
+    metadata JSONB NOT NULL DEFAULT '{}'::JSONB,
+
+    supersedes_id UUID REFERENCES memory_records(id)
+        ON DELETE SET NULL
+);
+
+-- Índice para filtrar lembranças por estado e categoria.
+CREATE INDEX IF NOT EXISTS idx_memory_records_status_category
+ON memory_records (status, category);
+
+-- Índice para recuperar lembranças relevantes por importância.
+CREATE INDEX IF NOT EXISTS idx_memory_records_importance
+ON memory_records (importance DESC, updated_at DESC);
+
+-- Índice para pesquisas por palavras no conteúdo.
+CREATE INDEX IF NOT EXISTS idx_memory_records_content_search
+ON memory_records
+USING GIN (to_tsvector('simple', content));
+
+-- Índice para pesquisas por etiquetas.
+CREATE INDEX IF NOT EXISTS idx_memory_records_tags
+ON memory_records
+USING GIN (tags);
+
+CREATE TABLE IF NOT EXISTS memory_records (
+    id               UUID PRIMARY KEY,
+    content          TEXT NOT NULL,
+    category         TEXT NOT NULL,
+    origin           TEXT NOT NULL,
+    source_id        TEXT,
+    confidence       DOUBLE PRECISION NOT NULL,
+    importance       INT NOT NULL CHECK (importance BETWEEN 1 AND 5),
+    status           TEXT NOT NULL DEFAULT 'active',
+    created_at       TIMESTAMPTZ NOT NULL,
+    updated_at       TIMESTAMPTZ NOT NULL,
+    last_accessed_at TIMESTAMPTZ,
+    tags             TEXT[] NOT NULL DEFAULT '{}',
+    metadata         JSONB NOT NULL DEFAULT '{}'::jsonb,
+    supersedes_id    UUID REFERENCES memory_records(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_tags ON memory_records USING GIN (tags);
+CREATE INDEX IF NOT EXISTS idx_memory_texto ON memory_records USING GIN (to_tsvector('simple', content));
+CREATE INDEX IF NOT EXISTS idx_memory_status ON memory_records (status, importance DESC);

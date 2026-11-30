@@ -7,6 +7,7 @@ import re
 import random
 import time
 import unicodedata
+import threading
 import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -761,6 +762,9 @@ class Brain:
 
         if not isinstance(resposta, str) or not resposta.strip():
             return resultado
+        
+        if detectar_segredos(user_input) or detectar_segredos(resposta):
+            return resultado
 
         try:
             analise = learner.analisar_conversa(
@@ -792,6 +796,7 @@ class Brain:
                         f"[memória inteligente][SIMULAÇÃO] "
                         f"{relacao} | memória relacionada: {memoria_id}"
                     )
+                    print(f"[memória inteligente][SIMULAÇÃO] conteúdo: {memoria.content!r} | categoria: {memoria.category.value} | importância: {memoria.importance} | confiança: {memoria.confidence}")
                     continue
 
                 if relacao == "NEW":
@@ -832,8 +837,16 @@ class Brain:
         print(f"[memória inteligente] {resultado}")
 
         return resultado
-
-
+    
+    def _lembrancas_relevantes(self, texto: str, limite: int = 4) -> str:
+        try:
+            itens = storage.buscar_por_texto(texto, limite=limite * 2)
+        except Exception as e:
+            print(f"[memória inteligente] leitura falhou: {e}")
+            return ""
+        itens = [m for m in itens if m.confidence >= 0.8][:limite]
+        return "\n".join(f"- {m.content}" for m in itens)
+    
     # ----------------------------------------------------------
     # EDIÇÃO DA MEMÓRIA FIXA (memory.json)
     # ----------------------------------------------------------
@@ -1140,6 +1153,13 @@ class Brain:
             contexto_memoria_fixa = memoria_fixa_relevante(
                 self.memoria_fixa, original_message
             )
+            lembrancas = self._lembrancas_relevantes(mensagem_original)
+            if lembrancas:
+                memoria_fixa_txt += (
+                    "\n\nLEMBRANÇAS APRENDIDAS EM CONVERSAS (use só se forem "
+                    "relevantes para a pergunta; nunca para enfeitar a resposta):\n"
+                    + lembrancas
+                )
             if contexto_memoria_fixa:
                 memoria_fixa_txt = (
                     "INFORMAÇÕES FIXAS DA PYXIE (memory.json):\n"
@@ -2001,13 +2021,18 @@ class Brain:
             tarefa=tarefa,
         )
 
-        if resposta:
-            self._aprender_memorias(
-            mensagem_original,
-            resposta,
-            sessao,
-            simular=True,
-        )
+        if (
+            resposta
+            and not sessao.restrito
+            and sessao.stm.get_last_assistant_message() == resposta
+            and len(mensagem_original.split()) >= 4
+            and not mensagem_original.rstrip().endswith("?")
+        ):
+            threading.Thread(
+                target=self._aprender_memorias,
+                args=(mensagem_original, resposta, sessao, True),
+                daemon=True,
+            ).start()
 
         return resposta
 

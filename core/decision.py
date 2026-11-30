@@ -225,7 +225,6 @@ REGRAS = {
     "memoria":            _checar_memoria,
     "lembrete":           _checar_lembrete,
     "calculo":            _checar_calculo,
-    "identidade":         _checar_identidade,
     "saudacao":           _checar_saudacao,
     "hora":               _checar_hora,
     "internet":           _checar_pergunta_web,
