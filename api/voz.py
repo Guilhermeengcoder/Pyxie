@@ -6,6 +6,10 @@ import re
 import secrets
 import unicodedata
 import time
+import threading
+
+from core import memoria_voz
+from core.brain import brain, SIMULAR_MEMORIA
 
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -17,10 +21,10 @@ from google import genai
 from google.genai import types
 
 from core import live, llm
-from core.brain import brain
 from core.filtro_segredos import detectar_segredos
 from core import usage_servicos
 from core import acoes
+from core import codigo_voz
 
 router = APIRouter()
 
@@ -426,6 +430,134 @@ async def _t_fechar_tela(args, ctx):
         return f"Não existe a tela {n}.", False, None
     return f"Fechei a tela {n}.", False, {"tipo": "fechar_tela", "tela": n}
 
+async def _t_alternar_painel(args, ctx):
+    alvo = _norm(args.get("alvo"))
+    if alvo in ("chat", "texto", "chat de texto"):
+        return "Mostrando o chat de texto.", False, {"tipo": "painel", "alvo": "chat"}
+    if alvo in ("live", "voz", "conversa", "tela"):
+        return "Mostrando a tela da live.", False, {"tipo": "painel", "alvo": "live"}
+    return "Diga se é para o chat ou para a live.", False, None
+
+
+async def _t_silenciar(args, ctx):
+    return (
+        "Microfone desligado. Responda só 'ok' e fique em silêncio.",
+        False,
+        {"tipo": "mudo"},
+    )
+
+
+async def _t_encerrar(args, ctx):
+    ctx["estado"]["encerrar"] = True
+    ctx["estado"]["despediu"] = False
+    return (
+        "Despeça-se em uma frase curta; a conversa fecha logo depois.",
+        False,
+        {"tipo": "encerrando"},
+    )
+
+async def _t_lembrar(args, ctx):
+    resultado = await asyncio.to_thread(
+        memoria_voz.lembrar, args.get("texto"), args.get("categoria"), ctx["chat_id"]
+    )
+    return resultado, False, None
+
+
+async def _t_buscar_memoria(args, ctx):
+    resultado = await asyncio.to_thread(memoria_voz.buscar, args.get("consulta"))
+    return resultado, False, None
+
+# ---------------- webcoding ----------------
+
+CODIGO_OCUPADO = "Ainda estou mexendo no código anterior. Espere terminar."
+
+
+def _codigo_ocupado(estado: dict) -> bool:
+    tarefas = estado.setdefault("tarefas", set())
+    tarefas.difference_update({t for t in tarefas if t.done()})
+    return bool(tarefas)
+
+
+async def _rodar_codigo(ws: WebSocket, estado: dict, fn, *args):
+    """Gera em segundo plano e avisa a Live quando terminar (como os timers)."""
+    try:
+        r = await asyncio.to_thread(fn, *args)
+    except Exception as e:
+        print(f"[voz] erro no código: {e!r}")
+        r = {"ok": False, "mensagem": "Deu erro ao mexer no código.", "codigo": None}
+
+    try:
+        if r.get("codigo"):
+            await ws.send_json({"tipo": "codigo", **r["codigo"]})
+        await ws.send_json({"tipo": "gerando", "ativo": False})
+
+        sessao_live = estado.get("live")
+        if sessao_live is None:
+            raise RuntimeError("Live reconectando")
+
+        await sessao_live.send_realtime_input(
+            text=(
+                f"[sistema] {r['mensagem']} "
+                "Nunca leia o código em voz alta. "
+                "Avise o usuário agora, em uma frase curta."
+            )
+        )
+    except Exception as e:
+        print(f"[voz] não consegui avisar do código: {e!r}")
+
+
+def _iniciar_codigo(ctx, aviso: str, fn, *args):
+    estado = ctx["estado"]
+    if _codigo_ocupado(estado):
+        return CODIGO_OCUPADO, False, None
+
+    tarefa = asyncio.create_task(_rodar_codigo(ctx["ws"], estado, fn, *args))
+    estado["tarefas"].add(tarefa)
+    return aviso, False, {"tipo": "gerando", "ativo": True}
+
+
+async def _t_criar_codigo(args, ctx):
+    descricao = str(args.get("descricao") or "").strip()
+    if not descricao:
+        return "Não entendi o que criar.", False, None
+    return _iniciar_codigo(
+        ctx,
+        "Gerando o código. Diga só 'um instante' e espere o aviso do sistema.",
+        codigo_voz.criar,
+        ctx["chat_id"], descricao, args.get("linguagem") or "html", args.get("nome") or "",
+    )
+
+
+async def _t_alterar_codigo(args, ctx):
+    instrucao = str(args.get("instrucao") or "").strip()
+    if not instrucao:
+        return "Não entendi o que mudar.", False, None
+    return _iniciar_codigo(
+        ctx,
+        "Alterando o código. Diga só 'um instante' e espere o aviso do sistema.",
+        codigo_voz.alterar,
+        ctx["chat_id"], instrucao,
+    )
+
+
+async def _codigo_rapido(ctx, fn, *args):
+    """Operações sem LLM (versão, reabrir): respondem na hora."""
+    if _codigo_ocupado(ctx["estado"]):
+        return CODIGO_OCUPADO, False, None
+    r = await asyncio.to_thread(fn, *args)
+    extra = {"tipo": "codigo", **r["codigo"]} if r.get("codigo") else None
+    return r["mensagem"], False, extra
+
+
+async def _t_versao_codigo(args, ctx):
+    return await _codigo_rapido(
+        ctx, codigo_voz.mudar_versao, ctx["chat_id"], _norm(args.get("acao"))
+    )
+
+
+async def _t_mostrar_codigo(args, ctx):
+    return await _codigo_rapido(ctx, codigo_voz.mostrar, ctx["chat_id"])
+
 FERRAMENTAS = {
     "perguntar_pyxie": _t_perguntar,
     "hora_atual": _t_hora,
@@ -438,6 +570,16 @@ FERRAMENTAS = {
     "enviar_whatsapp": _t_enviar_whatsapp,
     "abrir_tela": _t_abrir_tela,
     "fechar_tela": _t_fechar_tela,
+    "fechar_tela": _t_fechar_tela,
+    "alternar_painel": _t_alternar_painel,
+    "silenciar": _t_silenciar,
+    "encerrar_conversa": _t_encerrar,
+    "lembrar": _t_lembrar,
+    "buscar_memoria": _t_buscar_memoria,
+    "criar_codigo": _t_criar_codigo,
+    "alterar_codigo": _t_alterar_codigo,
+    "versao_codigo": _t_versao_codigo,
+    "mostrar_codigo": _t_mostrar_codigo,
 }
 
 
@@ -482,6 +624,8 @@ async def _da_live(ws: WebSocket, estado: dict, sessao, chat_id: str, timers: se
             
             if msg.data:
                 await ws.send_bytes(msg.data)
+                if estado.get("encerrar"):
+                    estado["despediu"] = True
 
             if msg.tool_call:
                 await ws.send_json({"tipo": "pensando"})
@@ -537,6 +681,10 @@ async def _da_live(ws: WebSocket, estado: dict, sessao, chat_id: str, timers: se
                 fala_usuario, fala_pyxie, usou_brain = "", "", False
                 await ws.send_json({"tipo": "fim_turno"})
 
+                if estado.get("encerrar") and estado.get("despediu"):
+                    await ws.send_json({"tipo": "encerrar"})
+                    return "encerrar"
+
 
 @router.websocket("/ws/voz")
 async def voz(ws: WebSocket):
@@ -567,12 +715,13 @@ async def voz(ws: WebSocket):
 
     chat_id = str(inicio.get("chat_id") or "default")
     sessao = brain.sessions.get(chat_id)
+    inicio_stm = len(sessao.stm._messages)   # só o que for dito nesta conversa vai ao aprendizado
     
     if inicio.get("nova_sessao"):
         sessao.reiniciar_telas()
 
     timers: set = set()
-    estado = {"live": None}
+    estado = {"live": None, "tarefas": set()}
     saudar = False
     vigia = None
 
@@ -582,10 +731,15 @@ async def voz(ws: WebSocket):
         client = genai.Client(api_key=chave)
 
         while True:
+            dono = _eh_dono(sessao)
+            memoria = (
+                await asyncio.to_thread(memoria_voz.bloco_para_live) if dono else ""
+            )
             config = live.montar_config(
                 historico=_historico(sessao),
                 com_ferramenta=True,
-                dono=_eh_dono(sessao),
+                dono=dono,
+                memoria=memoria,
             )
             reconectar = False
             
@@ -646,6 +800,25 @@ async def voz(ws: WebSocket):
             t.cancel()
         if timers:
             await asyncio.gather(*timers, return_exceptions=True)
+            
+        tarefas = estado.get("tarefas") or set()
+        for t in tarefas:
+            t.cancel()
+        if tarefas:
+            await asyncio.gather(*tarefas, return_exceptions=True)
+            
+        if _eh_dono(sessao):
+            novas = [
+                {"role": m.role, "content": m.content}
+                for m in sessao.stm._messages[inicio_stm:]
+                if m.role in ("user", "assistant")
+            ]
+            if len(novas) >= 2:
+                threading.Thread(
+                    target=brain._aprender_conversa,
+                    args=(novas[-40:], sessao, SIMULAR_MEMORIA),
+                    daemon=True,
+                ).start()
 
         try:
             # O front reabre a conexão; o histórico volta da STM.

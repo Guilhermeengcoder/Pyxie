@@ -440,6 +440,27 @@ function novaConversa() {
     abrirConversa(estado.conversas[0].id);
 }
 
+const VOZ_TELA_CODIGO = 0;        // o servidor numera as telas a partir de 1
+let vozCodigoModo = "previa";     // "previa" ou "codigo"
+
+const EXT_CODIGO = {
+    html: "html", javascript: "js", python: "py", css: "css",
+    java: "java", c: "c", cpp: "cpp", sql: "sql", bash: "sh"
+};
+
+// Bloqueia toda rede dentro da prévia: o código gerado não envia nada para fora.
+const CSP_PREVIA =
+    "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; " +
+    "img-src data: blob:; media-src data: blob:; font-src data:; " +
+    "style-src 'unsafe-inline'; script-src 'unsafe-inline'\">";
+
+function montarSrcdocPrevia(html) {
+    if (/<head[^>]*>/i.test(html)) {
+        return html.replace(/<head[^>]*>/i, m => m + CSP_PREVIA);
+    }
+    return CSP_PREVIA + html;
+}
+
 function abrirConversa(id) {
     estado.ativa = id;
 
@@ -4458,6 +4479,14 @@ const vozResultadosFechar = document.getElementById("voz-resultados-fechar");
 const vozAbas = document.getElementById("voz-abas");
 const vozBotaoMudo = document.getElementById("voz-mudo");
 
+const vozBotaoAlternar = document.getElementById("voz-alternar");
+
+let vozPainel = "live";
+let vozMudoPorVoz = false;
+let vozRecRetomar = null;
+let vozEncerrando = false;
+let vozTimerEncerrar = null;
+
 const VOZ_MAX_TELAS = 8;          // igual a MAX_TELAS no servidor
 const vozTelas = new Map();       // numero -> { aba, cartao, urls }
 let vozTelaAtiva = null;
@@ -4486,8 +4515,13 @@ let vozProximo = 0;
 let vozFontes = [];
 
 function definirStatusVoz(texto) {
-    vozStatus.textContent =
-        vozMudo && texto === "Ouvindo..." ? "Microfone silenciado" : texto;
+    if (vozMudo && texto === "Ouvindo...") {
+        vozStatus.textContent = vozMudoPorVoz
+            ? "Silenciada · diga “pyxie, volta”"
+            : "Microfone silenciado";
+        return;
+    }
+    vozStatus.textContent = texto;
 }
 
 function limparLegendasVoz() {
@@ -4713,7 +4747,9 @@ function mostrarResultadoNoOverlay(msg) {
     vozResultadosLista.appendChild(cartao);
 
     while (vozTelas.size > VOZ_MAX_TELAS) {
-        removerTelaVoz(vozTelas.keys().next().value);
+        const antiga = [...vozTelas.keys()].find(k => k !== VOZ_TELA_CODIGO);
+        if (antiga === undefined) break;
+        removerTelaVoz(antiga);
     }
 
     selecionarTelaVoz(n);
@@ -4723,8 +4759,116 @@ if (vozResultadosFechar) {
     vozResultadosFechar.addEventListener("click", esconderPainelVoz);
 }
 
-function definirMudoVoz(mudo) {
+function mostrarCodigoNoOverlay(msg) {
+    if (!msg || typeof msg.conteudo !== "string") return;
+
+    if (vozTelas.has(VOZ_TELA_CODIGO)) removerTelaVoz(VOZ_TELA_CODIGO);
+
+    const temPrevia = !!msg.previa;
+    let modo = temPrevia ? vozCodigoModo : "codigo";
+
+    const aba = document.createElement("button");
+    aba.type = "button";
+    aba.className = "voz-aba";
+    aba.setAttribute("role", "tab");
+    aba.textContent = "Código";
+    aba.title = (msg.nome || "Código") + " · v" + msg.versao;
+    aba.addEventListener("click", () => selecionarTelaVoz(VOZ_TELA_CODIGO));
+
+    const cartao = document.createElement("article");
+    cartao.className = "voz-resultado voz-codigo";
+    cartao.hidden = true;
+
+    // Barra: nome, versão e botões
+    const barra = document.createElement("div");
+    barra.className = "voz-codigo-barra";
+
+    const titulo = document.createElement("span");
+    titulo.className = "voz-codigo-titulo";
+    titulo.textContent = (msg.nome || "Código") + " · v" + msg.versao + "/" + msg.total;
+    barra.appendChild(titulo);
+
+    const criarBotao = (rotulo) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "voz-codigo-btn";
+        b.textContent = rotulo;
+        barra.appendChild(b);
+        return b;
+    };
+
+    const btnPrevia = temPrevia ? criarBotao("Prévia") : null;
+    const btnCodigo = temPrevia ? criarBotao("Código") : null;
+    const btnCopiar = criarBotao("Copiar");
+    const btnBaixar = criarBotao("Baixar");
+
+    // Prévia isolada: sem allow-same-origin, o código não alcança o token.
+    let iframe = null;
+    if (temPrevia) {
+        iframe = document.createElement("iframe");
+        iframe.className = "voz-codigo-previa";
+        iframe.setAttribute("sandbox", "allow-scripts");
+        iframe.setAttribute("referrerpolicy", "no-referrer");
+        iframe.title = "Prévia do código";
+        iframe.srcdoc = montarSrcdocPrevia(msg.conteudo);
+    }
+
+    const bloco = criarBlocoCodigo(msg.conteudo, msg.linguagem);
+
+    if (window.hljs) {
+        try {
+            const code = bloco.querySelector("code");
+            if (code) window.hljs.highlightElement(code);
+        } catch (_) { }
+    }
+
+    function aplicarModo(novo) {
+        modo = novo;
+        if (temPrevia) vozCodigoModo = novo;
+
+        if (iframe) iframe.hidden = modo !== "previa";
+        bloco.hidden = modo !== "codigo";
+
+        if (btnPrevia) btnPrevia.setAttribute("aria-pressed", String(modo === "previa"));
+        if (btnCodigo) btnCodigo.setAttribute("aria-pressed", String(modo === "codigo"));
+    }
+
+    if (btnPrevia) btnPrevia.addEventListener("click", () => aplicarModo("previa"));
+    if (btnCodigo) btnCodigo.addEventListener("click", () => aplicarModo("codigo"));
+
+    btnCopiar.addEventListener("click", async () => {
+        try {
+            await copiarTexto(msg.conteudo);
+            mostrarAviso("Código copiado!", 3000, "info");
+        } catch (_) {
+            mostrarAviso("Não foi possível copiar o código.");
+        }
+    });
+
+    btnBaixar.addEventListener("click", () => {
+        const slug = normalizarFala(msg.nome).replace(/ /g, "-").slice(0, 30) || "codigo";
+        const ext = EXT_CODIGO[msg.linguagem] || "txt";
+        baixarArquivo(slug + "." + ext, msg.conteudo);
+    });
+
+    cartao.appendChild(barra);
+    if (iframe) cartao.appendChild(iframe);
+    cartao.appendChild(bloco);
+
+    aplicarModo(modo);
+
+    vozTelas.set(VOZ_TELA_CODIGO, { aba, cartao, urls: [] });
+    vozAbas.appendChild(aba);
+    vozResultadosLista.appendChild(cartao);
+
+    selecionarTelaVoz(VOZ_TELA_CODIGO);
+}
+
+function definirMudoVoz(mudo, porVoz = false) {
+    const estavaMudo = vozMudo;
+
     vozMudo = mudo;
+    vozMudoPorVoz = mudo && porVoz;
 
     if (vozBotaoMudo) {
         const descricao = mudo ? "Reativar microfone" : "Silenciar microfone";
@@ -4734,9 +4878,24 @@ function definirMudoVoz(mudo) {
         vozBotaoMudo.setAttribute("aria-pressed", String(mudo));
     }
 
+    const wsAberto = vozWs && vozWs.readyState === WebSocket.OPEN;
+
     // Avisa a Live que o áudio parou, para ela não esperar mais fala.
-    if (mudo && vozWs && vozWs.readyState === WebSocket.OPEN) {
+    if (mudo && !estavaMudo && wsAberto) {
         vozWs.send(JSON.stringify({ acao: "fim_audio" }));
+    }
+
+    // Ao voltar, avisa a Live (ela não ouviu o comando local).
+    if (!mudo && estavaMudo && wsAberto && vozPronta) {
+        vozWs.send(JSON.stringify({
+            texto: "[sistema] O usuário reativou o microfone. Diga só 'pronto' em uma palavra."
+        }));
+    }
+
+    pararEscutaRetomar();
+
+    if (mudo && vozMudoPorVoz && vozAtiva) {
+        iniciarEscutaRetomar();
     }
 
     if (vozPronta) {
@@ -4744,8 +4903,143 @@ function definirMudoVoz(mudo) {
     }
 }
 
-if (vozBotaoMudo) {
-    vozBotaoMudo.addEventListener("click", () => definirMudoVoz(!vozMudo));
+function definirPainelVoz(alvo) {
+    vozPainel = alvo === "chat" ? "chat" : "live";
+    const cheia = vozPainel === "live";
+
+    // Tela cheia vai para o body, acima de sidebar e painel de uso;
+    // o modo compacto volta para dentro do chat.
+    (cheia ? document.body : containerChat).appendChild(vozOverlay);
+    vozOverlay.classList.toggle("voz-tela-cheia", cheia);
+
+    if (vozBotaoAlternar) {
+        const descricao = cheia ? "Ir para o chat de texto" : "Voltar para a tela da live";
+        vozBotaoAlternar.textContent = cheia ? "💬" : "🖥️";
+        vozBotaoAlternar.title = descricao;
+        vozBotaoAlternar.setAttribute("aria-label", descricao);
+    }
+
+    if (cheia) {
+        mostrarPainelVoz();
+        return;
+    }
+
+    fecharSidebarNoCelular();
+
+    if (
+        estado.ativa !== vozChatId &&
+        estado.conversas.some(c => c.id === vozChatId)
+    ) {
+        abrirConversa(vozChatId);
+    } else {
+        renderizarMensagens();
+    }
+
+    rolarParaOFim();
+}
+
+if (vozBotaoAlternar) {
+    vozBotaoAlternar.addEventListener("click", () =>
+        definirPainelVoz(vozPainel === "live" ? "chat" : "live")
+    );
+}
+
+// Espera a despedida terminar de tocar antes de fechar.
+function agendarEncerramentoVoz() {
+    clearTimeout(vozTimerEncerrar);
+
+    let espera = 400;
+
+    if (vozCtxSaida) {
+        espera += Math.max(0, vozProximo - vozCtxSaida.currentTime) * 1000;
+    }
+
+    vozTimerEncerrar = setTimeout(encerrarVoz, espera);
+}
+
+// ----- Escuta local para voltar do silêncio (não gasta token da Live) -----
+
+const RETOMAR_VERBOS = /\b(volta|voltar|volte|desmuta|desmute|desmutar|pode falar|acorda|acorde)\b/;
+const RETOMAR_NOME = /\b(pyxie|pixie|pixi|piqui)\b/;
+
+function normalizarFala(texto) {
+    return String(texto || "")
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9 ]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+}
+
+function pararEscutaRetomar() {
+    const rec = vozRecRetomar;
+    vozRecRetomar = null;
+
+    if (rec) {
+        rec.onresult = null;
+        rec.onerror = null;
+        rec.onend = null;
+        try { rec.abort(); } catch (_) { }
+    }
+}
+
+function iniciarEscutaRetomar() {
+    pararEscutaRetomar();
+
+    if (!ReconhecimentoVoz) {
+        mostrarAviso(
+            "Este navegador não reconhece voz. Use o botão do microfone para voltar.",
+            8000,
+            "info"
+        );
+        return;
+    }
+
+    const rec = new ReconhecimentoVoz();
+    rec.lang = "pt-BR";
+    rec.continuous = true;
+    rec.interimResults = true;
+
+    rec.onresult = (evento) => {
+        for (let i = evento.resultIndex; i < evento.results.length; i++) {
+            const fala = normalizarFala(evento.results[i][0].transcript);
+            const palavras = fala ? fala.split(" ").length : 0;
+
+            // Frase curta, ou com o nome dela, para não voltar por acidente.
+            if (RETOMAR_VERBOS.test(fala) && (palavras <= 4 || RETOMAR_NOME.test(fala))) {
+                definirMudoVoz(false, true);
+                return;
+            }
+        }
+    };
+
+    rec.onerror = (evento) => {
+        if (evento.error === "not-allowed" || evento.error === "service-not-allowed") {
+            pararEscutaRetomar();
+            mostrarAviso("Sem acesso ao reconhecimento de voz. Use o botão para voltar.");
+        }
+    };
+
+    // O Chrome encerra sozinho de tempos em tempos: reinicia em loop.
+    rec.onend = () => {
+        if (vozRecRetomar !== rec || !vozAtiva || !vozMudo) return;
+
+        setTimeout(() => {
+            if (vozRecRetomar === rec && vozMudo) {
+                try { rec.start(); } catch (_) { }
+            }
+        }, 300);
+    };
+
+    vozRecRetomar = rec;
+
+    try {
+        rec.start();
+    } catch (erro) {
+        console.warn("Escuta local não iniciou:", erro);
+        vozRecRetomar = null;
+    }
 }
 
 function adicionarResultadoVozAoChat(msg) {
@@ -4870,12 +5164,41 @@ function abrirWsVoz() {
                 esconderPainelVoz();
                 break;
 
+            case "painel":
+                definirPainelVoz(msg.alvo);
+                break;
+
+            case "mudo":
+                definirMudoVoz(true, true);
+                break;
+
+            case "encerrando":
+                vozEncerrando = true;
+                clearTimeout(vozTimerEncerrar);
+                vozTimerEncerrar = setTimeout(encerrarVoz, 12000);   // reserva
+                break;
+
+            case "encerrar":
+                vozEncerrando = true;
+                agendarEncerramentoVoz();
+                break;
+
             case "abrir_tela":
+                definirPainelVoz("live");
                 selecionarTelaVoz(msg.tela);
                 break;
 
             case "fechar_tela":
                 removerTelaVoz(msg.tela);
+                break;
+
+            case "codigo":
+                if (vozPainel !== "live") definirPainelVoz("live");
+                mostrarCodigoNoOverlay(msg);
+                break;
+
+            case "gerando":
+                definirStatusVoz(msg.ativo ? "Gerando código..." : "Ouvindo...");
                 break;
 
             default:
@@ -4891,7 +5214,7 @@ function abrirWsVoz() {
         vozWs = null;
         vozPronta = false;
 
-        if (vozAtiva) {
+        if (vozAtiva && !vozEncerrando) {
             tratarQuedaVoz(evento);
         }
     };
@@ -4983,6 +5306,9 @@ async function iniciarVoz() {
     vozOverlay.hidden = false;
     definirStatusVoz("Conectando...");
 
+    vozEncerrando = false;
+    definirPainelVoz("live");
+
         try {
         // Os dois contextos nascem dentro do clique, antes de qualquer await.
         vozCtxSaida = new AudioContext({ sampleRate: VOZ_TAXA_SAIDA });
@@ -5071,8 +5397,17 @@ function encerrarVoz() {
     }
 
     limparResultadosVoz();
+    clearTimeout(vozTimerEncerrar);
+    vozTimerEncerrar = null;
+    vozEncerrando = false;
+    pararEscutaRetomar();
+
     vozOverlay.hidden = true;
-    definirMudoVoz(false);-
+    vozOverlay.classList.remove("voz-tela-cheia");
+    containerChat.appendChild(vozOverlay);
+    vozPainel = "live";
+
+    definirMudoVoz(false);
     limparLegendasVoz();
 }
 

@@ -6,7 +6,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>PYXIE</title>
-    <link rel="stylesheet" href="style.css?v=4">
+    <link rel="stylesheet" href="style.css?v=5">
 </head>
 
 <body>
@@ -267,12 +267,16 @@
         <div class="voz-pilula">
             <span class="voz-orbe" aria-hidden="true"></span>
             <span id="voz-status" class="voz-status" role="status">Conectando...</span>
+            <button id="voz-alternar" class="voz-btn" type="button"
+                aria-label="Ir para o chat de texto" title="Ir para o chat de texto">💬</button>
             <button id="voz-mudo" class="voz-btn" type="button"
                 aria-pressed="false" aria-label="Silenciar microfone"
                 title="Silenciar microfone">🎙️</button>
             <button id="voz-encerrar" class="voz-btn voz-btn-encerrar" type="button"
                 aria-label="Encerrar conversa" title="Encerrar conversa">✕</button>
         </div>
+
+        <div class="voz-orbe-grande" aria-hidden="true"></div>
 
         <div class="voz-legendas">
             <p id="voz-legenda-voce" class="voz-legenda voz-legenda-voce"></p>
@@ -529,7 +533,11 @@
     </div>
 </div>
 
-    <script src="script.js?v=6"></script>
+    <link rel="stylesheet"
+        href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+
+    <script src="script.js?v=7"></script>
 
 </body>
 </html>

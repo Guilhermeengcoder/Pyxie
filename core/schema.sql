@@ -147,23 +147,28 @@ CREATE INDEX IF NOT EXISTS idx_memory_records_tags
 ON memory_records
 USING GIN (tags);
 
-CREATE TABLE IF NOT EXISTS memory_records (
-    id               UUID PRIMARY KEY,
-    content          TEXT NOT NULL,
-    category         TEXT NOT NULL,
-    origin           TEXT NOT NULL,
-    source_id        TEXT,
-    confidence       DOUBLE PRECISION NOT NULL,
-    importance       INT NOT NULL CHECK (importance BETWEEN 1 AND 5),
-    status           TEXT NOT NULL DEFAULT 'active',
-    created_at       TIMESTAMPTZ NOT NULL,
-    updated_at       TIMESTAMPTZ NOT NULL,
-    last_accessed_at TIMESTAMPTZ,
-    tags             TEXT[] NOT NULL DEFAULT '{}',
-    metadata         JSONB NOT NULL DEFAULT '{}'::jsonb,
-    supersedes_id    UUID REFERENCES memory_records(id) ON DELETE SET NULL
+-- =============================================================
+-- CÓDIGO GERADO POR VOZ (webcoding)
+-- =============================================================
+
+CREATE TABLE IF NOT EXISTS codigo_projetos (
+    id            BIGSERIAL PRIMARY KEY,
+    chat_id       TEXT NOT NULL,
+    nome          TEXT NOT NULL,
+    linguagem     TEXT NOT NULL,
+    criado_em     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    atualizado_em TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX IF NOT EXISTS idx_memory_tags ON memory_records USING GIN (tags);
-CREATE INDEX IF NOT EXISTS idx_memory_texto ON memory_records USING GIN (to_tsvector('simple', content));
-CREATE INDEX IF NOT EXISTS idx_memory_status ON memory_records (status, importance DESC);
+CREATE INDEX IF NOT EXISTS idx_codigo_projetos_chat
+    ON codigo_projetos (chat_id, atualizado_em DESC);
+
+CREATE TABLE IF NOT EXISTS codigo_versoes (
+    id          BIGSERIAL PRIMARY KEY,
+    projeto_id  BIGINT NOT NULL REFERENCES codigo_projetos(id) ON DELETE CASCADE,
+    numero      INT NOT NULL,
+    conteudo    TEXT NOT NULL,
+    instrucao   TEXT,
+    criada_em   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uq_codigo_versao UNIQUE (projeto_id, numero)
+);

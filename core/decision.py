@@ -128,20 +128,6 @@ def _checar_calculo(msg: str):
 
 
 
-def _checar_memoria(msg: str):
-    msg_norm = normalizar(msg)
-    if re.match(
-        r"^(?:(?:pyxie|por favor|entao|agora|ok)\s+)*"
-        r"(?:se lembre que|lembre que|guarde que|memorize que|"
-        r"anota que|anote que|esqueca que)\b",
-        msg_norm,
-    ):
-        return 1.0
-    if re.search(r"\b(?:liste memorias|o que voce lembra)\b", msg_norm):
-        return 1.0
-    return 0.0
-
-
 
 def _checar_launcher(msg: str):
     msg_norm = normalizar(msg)
@@ -207,16 +193,6 @@ def _checar_lembrete(msg: str):
         return 0.8
     return 0.0
 
-
-def _checar_launcher(msg: str):
-    msg_norm = normalizar(msg)
-    if re.match(
-        r"^(?:(?:pyxie|por favor|pf|entao|agora|ok)\s+)*"
-        r"(?:abre|abra|abrir|inicia|inicie|lanca|lance)\s+\w",
-        msg_norm,
-    ):
-        return 0.9
-    return 0.0
 
 
 REGRAS = {

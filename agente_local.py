@@ -41,25 +41,7 @@ def processar(bruto: str):
         print(f"[agente] whatsapp: {'ok' if ok else motivo}")
         responder("ok" if ok else f"erro: {motivo}")
         return
-
-    if item.get("acao") != "abrir":
-        responder("erro: ação não permitida")
-        return
-
-    alvo = item.get("alvo")
-    if alvo not in acoes.PROGRAMAS:           # confere de novo, mesmo vindo do servidor
-        responder("erro: programa não permitido")
-        return
-
-    if time.time() - float(item.get("criado", 0)) > acoes.VALIDADE_S:
-        print(f"[agente] pedido velho descartado: {alvo}")
-        responder("erro: o pedido expirou")
-        return
-
-    resposta = launcher._abrir(alvo)
-    print(f"[agente] {alvo}: {resposta}")
-    responder("ok" if str(resposta).startswith("Abrindo") else f"erro: {resposta}")
-
+    
     if item.get("acao") != "abrir":
         responder("erro: ação não permitida")
         return

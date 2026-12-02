@@ -4476,3 +4476,164 @@ button:focus-visible {
     border-color: #ff6b6b;
     color: #ff6b6b;
 }
+
+/* ================================
+   MODO CONVERSA: TELA PRÓPRIA
+================================ */
+
+.voz-orbe-grande { display: none; }
+
+.voz-overlay.voz-tela-cheia {
+    position: fixed;
+    inset: 0;
+    z-index: 900;
+    pointer-events: auto;
+    isolation: isolate;
+
+    background-color: #050309;
+    background-image:
+        radial-gradient(ellipse 45% 60% at 0% 40%, rgba(150, 18, 60, 0.22), transparent 70%),
+        radial-gradient(ellipse 45% 60% at 100% 50%, rgba(80, 30, 140, 0.20), transparent 70%),
+        radial-gradient(ellipse 60% 30% at 50% 110%, rgba(30, 45, 120, 0.18), transparent 70%);
+}
+
+.voz-overlay.voz-tela-cheia::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background: url("constelacao.svg") center / cover no-repeat;
+    opacity: 0.45;
+}
+
+.voz-tela-cheia .voz-flutuante {
+    position: relative;
+    inset: auto;
+    width: min(760px, 100%);
+    height: 100%;
+    margin: 0 auto;
+    padding: max(20px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
+    align-items: center;
+    gap: 18px;
+}
+
+.voz-tela-cheia .voz-orbe-grande {
+    display: block;
+    flex: 0 0 auto;
+    width: clamp(120px, 24vh, 200px);
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #ff6b86, #f02d50 35%, #8b0000 75%);
+    box-shadow: 0 0 60px rgba(240, 45, 80, 0.45), 0 0 120px rgba(240, 45, 80, 0.2);
+    animation: pulso-voz 2.4s infinite ease-in-out;
+}
+
+/* Sem telas abertas, o orbe fica no centro; com telas, encolhe. */
+.voz-tela-cheia .voz-flutuante:has(.voz-resultados[hidden]) .voz-orbe-grande {
+    margin-block: auto;
+}
+
+.voz-tela-cheia .voz-flutuante:has(.voz-resultados:not([hidden])) .voz-orbe-grande {
+    width: 72px;
+}
+
+.voz-tela-cheia .voz-legendas {
+    width: 100%;
+    align-items: center;
+}
+
+.voz-tela-cheia .voz-legenda {
+    max-width: 100%;
+    text-align: center;
+}
+
+.voz-tela-cheia .voz-resultados {
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+/* No chat, as telas não aparecem: o resultado já entra no histórico. */
+.voz-overlay:not(.voz-tela-cheia) .voz-resultados {
+    display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .voz-orbe-grande { animation: none; }
+}
+
+/* ================================
+   MODO CONVERSA: CÓDIGO E PRÉVIA
+================================ */
+
+.voz-codigo {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.voz-codigo-barra {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.voz-codigo-titulo {
+    flex: 1 1 140px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--texto);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.voz-codigo-btn {
+    padding: 5px 11px;
+
+    border: 1px solid var(--borda-input);
+    border-radius: 8px;
+
+    background: transparent;
+    color: var(--texto-suave);
+
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.voz-codigo-btn:hover {
+    background: var(--bg-hover);
+    color: var(--texto);
+}
+
+.voz-codigo-btn[aria-pressed="true"] {
+    background: rgba(169, 14, 43, 0.25);
+    border-color: rgba(240, 45, 80, 0.5);
+    color: var(--texto);
+}
+
+.voz-codigo-previa {
+    display: block;
+    width: 100%;
+    height: 60vh;
+    height: 60dvh;
+    min-height: 320px;
+
+    border: 1px solid var(--px-border, #2a2a2a);
+    border-radius: 10px;
+    background: #ffffff;
+}
+
+.voz-codigo-previa[hidden],
+.voz-codigo .code-block[hidden] {
+    display: none;
+}
+
+.voz-codigo .code-block {
+    margin: 0;
+}

@@ -576,6 +576,10 @@ LIMITE_LONGO_CHARS = int(os.getenv("LIMITE_LONGO_CHARS", "6000"))
 # Histórico enviado ao Gemini quando há conteúdo grande na conversa.
 LIMITE_HISTORICO_LONGO = 150_000
 
+# Enquanto for "1", o aprendizado automático só imprime no log e não grava.
+# Depois de conferir o log, ponha MEMORIA_SIMULAR=0 no .env / Render.
+SIMULAR_MEMORIA = os.getenv("MEMORIA_SIMULAR", "1").strip() != "0"
+
 
 def memoria_fixa_relevante(
     dados: dict, mensagem: str = "", limite: int = LIMITE_MEMORIA_FIXA
@@ -729,21 +733,10 @@ class Brain:
         return False
     
     
-    def _aprender_memorias(
-        self,
-        user_input: str,
-        resposta: str,
-        sessao: ChatSession,
-        simular: bool = False,
-    ) -> dict:
-        """
-        Extrai, classifica e persiste memórias duradouras.
-
-        A aprendizagem é independente da resposta principal:
-        falhas neste processo não devem interromper a conversa.
-        """
-
-        resultado = {
+    @staticmethod
+    
+    def _resultado_aprendizado() -> dict:
+        return {
             "extraidas": 0,
             "salvas": 0,
             "atualizadas": 0,
@@ -754,24 +747,54 @@ class Brain:
             "erros": 0,
         }
 
+    def _aprender_memorias(
+        self,
+        user_input: str,
+        resposta: str,
+        sessao: ChatSession,
+        simular: bool = False,
+    ) -> dict:
+        """Uma troca (pergunta + resposta). Veja _aprender_conversa."""
+        if not isinstance(user_input, str) or not user_input.strip():
+            return self._resultado_aprendizado()
+
+        if not isinstance(resposta, str) or not resposta.strip():
+            return self._resultado_aprendizado()
+
+        return self._aprender_conversa(
+            [
+                {"role": "user", "content": user_input},
+                {"role": "assistant", "content": resposta},
+            ],
+            sessao,
+            simular,
+        )
+
+    def _aprender_conversa(
+        self,
+        mensagens: list,
+        sessao: ChatSession,
+        simular: bool = False,
+    ) -> dict:
+        """
+        Extrai, classifica e persiste memórias duradouras de uma conversa
+        (lista de {"role","content"}). Independente da resposta principal:
+        falhas aqui não interrompem nada.
+        """
+        resultado = self._resultado_aprendizado()
+
         if sessao.restrito:
             return resultado
 
-        if not isinstance(user_input, str) or not user_input.strip():
+        if not mensagens:
             return resultado
 
-        if not isinstance(resposta, str) or not resposta.strip():
-            return resultado
-        
-        if detectar_segredos(user_input) or detectar_segredos(resposta):
+        if any(detectar_segredos(m.get("content", "")) for m in mensagens):
             return resultado
 
         try:
             analise = learner.analisar_conversa(
-                [
-                    {"role": "user", "content": user_input},
-                    {"role": "assistant", "content": resposta},
-                ],
+                mensagens,
                 source_id=sessao.chat_id,
             )
 
@@ -789,14 +812,18 @@ class Brain:
                 decisao = manager.analisar_memoria(memoria)
                 relacao = decisao.get("relation")
                 memoria_id = decisao.get("related_memory_id")
-                
+
                 if simular:
                     resultado["simuladas"] = resultado.get("simuladas", 0) + 1
                     print(
                         f"[memória inteligente][SIMULAÇÃO] "
                         f"{relacao} | memória relacionada: {memoria_id}"
                     )
-                    print(f"[memória inteligente][SIMULAÇÃO] conteúdo: {memoria.content!r} | categoria: {memoria.category.value} | importância: {memoria.importance} | confiança: {memoria.confidence}")
+                    print(
+                        f"[memória inteligente][SIMULAÇÃO] conteúdo: {memoria.content!r} | "
+                        f"categoria: {memoria.category.value} | "
+                        f"importância: {memoria.importance} | confiança: {memoria.confidence}"
+                    )
                     continue
 
                 if relacao == "NEW":
@@ -2034,7 +2061,7 @@ class Brain:
         ):
             threading.Thread(
                 target=self._aprender_memorias,
-                args=(mensagem_original, resposta, sessao, True),
+                args=(mensagem_original, resposta, sessao, SIMULAR_MEMORIA),
                 daemon=True,
             ).start()
 

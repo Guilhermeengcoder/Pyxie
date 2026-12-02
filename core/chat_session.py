@@ -102,19 +102,3 @@ class SessionManager:
             mais_antiga = min(self._sessions, key=lambda c: self._sessions[c].last_used)
             del self._sessions[mais_antiga]
             
-    def criar_tela(self, pedido, texto, imagem_id=None) -> int:
-        n = self.proxima_tela
-        self.proxima_tela += 1          # o número nunca é reaproveitado
-        self.telas[n] = {
-            "pedido": pedido,
-            "texto": texto,
-            "imagem_id": imagem_id,
-            "criada_em": time.time(),
-        }
-        while len(self.telas) > MAX_TELAS:
-            del self.telas[min(self.telas)]
-        return n
-
-    def reiniciar_telas(self):
-        self.telas.clear()
-        self.proxima_tela = 1
