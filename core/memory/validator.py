@@ -737,7 +737,7 @@ def identificar_entidades(texto: str) -> set:
     # 2. Nomes próprios em maiúsculas sem marcador explícito.
     # Usa o texto original para não perder a informação
     # de capitalização durante a normalização.
-    padrao_nao_marcado = r"\b(?i:o|a|do|da|dos|das)\s+([A-Z][A-Z0-9.-]{1,}(?:\s+[A-Z][a-zA-Z0-9.-]*){0,2})\b"
+    padrao_nao_marcado = r"(?<![a-z0-9_])(?:javascript|typescript|python|java|c\+\+|c#|rust|php|ruby|go)(?![a-z0-9_])"
 
     nomes_nao_marcados = re.findall(
         padrao_nao_marcado,

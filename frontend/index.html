@@ -20,7 +20,7 @@
     <img src="fairy-tail.png" alt="" width="40" height="40">
     <div class="sidebar-marca-texto">
         <small>VERSÃO</small>
-        <b>5.1</b>
+        <b>6.0</b>
     </div>
 </div>
 
@@ -260,25 +260,35 @@
             </footer>
 
         <!-- OVERLAY DO MODO CONVERSA -->
-<div id="voz-overlay" class="voz-overlay" role="dialog"
-    aria-modal="true" aria-label="Modo conversa" hidden>
-    <div class="voz-painel">
-        <div class="voz-orbe" aria-hidden="true"></div>
-        <p id="voz-status" class="voz-status" role="status">Conectando...</p>
-        <p id="voz-legenda-voce" class="voz-legenda voz-legenda-voce"></p>
-        <p id="voz-legenda-pyxie" class="voz-legenda voz-legenda-pyxie"></p>
-                <section id="voz-resultados" class="voz-resultados"
-            aria-label="Resultados mostrados pela PYXIE" hidden>
+<div id="voz-overlay" class="voz-overlay" role="region"
+    aria-label="Modo conversa" hidden>
+    <div class="voz-flutuante">
+
+        <div class="voz-pilula">
+            <span class="voz-orbe" aria-hidden="true"></span>
+            <span id="voz-status" class="voz-status" role="status">Conectando...</span>
+            <button id="voz-mudo" class="voz-btn" type="button"
+                aria-pressed="false" aria-label="Silenciar microfone"
+                title="Silenciar microfone">🎙️</button>
+            <button id="voz-encerrar" class="voz-btn voz-btn-encerrar" type="button"
+                aria-label="Encerrar conversa" title="Encerrar conversa">✕</button>
+        </div>
+
+        <div class="voz-legendas">
+            <p id="voz-legenda-voce" class="voz-legenda voz-legenda-voce"></p>
+            <p id="voz-legenda-pyxie" class="voz-legenda voz-legenda-pyxie"></p>
+        </div>
+
+        <section id="voz-resultados" class="voz-resultados"
+            aria-label="Telas da PYXIE" hidden>
             <div class="voz-resultados-topo">
-                <span>Mostrado no chat</span>
+                <div id="voz-abas" class="voz-abas" role="tablist"></div>
                 <button id="voz-resultados-fechar" type="button"
-                    aria-label="Ocultar resultados">×</button>
+                    aria-label="Esconder telas" title="Esconder (as telas continuam guardadas)">×</button>
             </div>
             <div id="voz-resultados-lista" class="voz-resultados-lista"></div>
         </section>
-        <button id="voz-encerrar" class="camera-btn camera-btn-principal"
-            type="button">Encerrar conversa</button>
-        <p class="voz-dica">Use fones de ouvido para evitar eco.</p>
+
     </div>
 </div>
 

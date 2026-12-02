@@ -33,8 +33,11 @@ MAX_TIMERS = 5
 TIMER_MIN_S = 1
 TIMER_MAX_S = 7200           # 2 horas
 MAX_ROTULO_CHARS = 60
+MAX_CHARS_TELA = 2000   # quanto de uma tela volta ao modelo em abrir_tela
 
 _ativas = 0
+
+
 
 
 def _token_ok(enviado) -> bool:
@@ -178,15 +181,20 @@ async def _vigia_lembretes(ws: WebSocket, estado: dict):
                 if atraso > 120 else ""
             )
             try:
-                await ws.send_json({"tipo": "lembrete", "rotulo": texto})
-                await estado["live"].send_realtime_input(
+                sessao_live = estado.get("live")
+                if sessao_live is None:
+                    raise RuntimeError("Live reconectando")
+                await sessao_live.send_realtime_input(
                     text=(
                         f"[sistema] Hora do lembrete: '{texto}'{extra}. "
                         "Avise o usuário agora, em uma frase curta."
                     )
                 )
+                await ws.send_json({"tipo": "lembrete", "rotulo": texto})
+                
             except Exception as e:
                 print(f"[voz] falha ao entregar lembrete, recolocando: {e!r}")
+                
                 try:
                     await asyncio.to_thread(
                         reminder.adicionar, item.get("texto", ""), time.time() + 20
@@ -251,7 +259,7 @@ async def _t_timer(args, ctx):
 
 
 async def _t_ocultar(args, ctx):
-    return "Pronto, escondi.", False, {"tipo": "ocultar"}
+    return "Pronto, escondi. As telas continuam guardadas.", False, {"tipo": "ocultar"}
 
 
 async def _t_perguntar(args, ctx):
@@ -273,11 +281,16 @@ async def _t_perguntar(args, ctx):
     sessao.imagem_pendente = None
 
     mostrar = bool(args.get("mostrar_no_chat")) or bool(imagem_id)
-    extra = (
-        {"tipo": "resultado", "pedido": pedido, "texto": resultado, "imagem_id": imagem_id}
-        if mostrar and resultado
-        else None
-    )
+    extra = None
+
+    if mostrar and resultado:
+        n = sessao.criar_tela(pedido, resultado, imagem_id)
+        extra = {
+            "tipo": "resultado", "tela": n, "pedido": pedido,
+            "texto": resultado, "imagem_id": imagem_id,
+        }
+        resultado = f"{resultado}\n\n(Isto está na tela {n}.)"
+
     return resultado, True, extra
 
 
@@ -377,6 +390,42 @@ async def _t_abrir_programa(args, ctx):
         return f"Mandei abrir o {nome}, mas o computador ainda não confirmou.", False, None
     return f"Não consegui abrir o {nome}.", False, None
 
+def _numero_tela(args):
+    try:
+        return int(float(args.get("numero")))
+    except (TypeError, ValueError):
+        return None
+
+
+async def _t_abrir_tela(args, ctx):
+    n = _numero_tela(args)
+    if n is None:
+        return "Não entendi qual tela.", False, None
+
+    sessao = brain.sessions.get(ctx["chat_id"])
+    tela = sessao.telas.get(n)
+    if tela is None:
+        abertas = ", ".join(str(k) for k in sorted(sessao.telas)) or "nenhuma"
+        return f"Não existe a tela {n}. Telas disponíveis: {abertas}.", False, None
+
+    conteudo = (tela["texto"] or "")[:MAX_CHARS_TELA]
+    return (
+        f"Tela {n} (pedido: {_limpar_rotulo(tela['pedido'])}). Conteúdo: {conteudo}",
+        False,
+        {"tipo": "abrir_tela", "tela": n},
+    )
+
+
+async def _t_fechar_tela(args, ctx):
+    n = _numero_tela(args)
+    if n is None:
+        return "Não entendi qual tela.", False, None
+
+    sessao = brain.sessions.get(ctx["chat_id"])
+    if sessao.telas.pop(n, None) is None:
+        return f"Não existe a tela {n}.", False, None
+    return f"Fechei a tela {n}.", False, {"tipo": "fechar_tela", "tela": n}
+
 FERRAMENTAS = {
     "perguntar_pyxie": _t_perguntar,
     "hora_atual": _t_hora,
@@ -387,21 +436,23 @@ FERRAMENTAS = {
     "cancelar_lembrete": _t_cancelar_lembrete,
     "abrir_programa": _t_abrir_programa,
     "enviar_whatsapp": _t_enviar_whatsapp,
+    "abrir_tela": _t_abrir_tela,
+    "fechar_tela": _t_fechar_tela,
 }
 
 
 async def _executar_ferramenta(fc, ws, estado: dict, chat_id: str, timers: set):
-    """Roda UMA chamada de ferramenta. Devolve (texto, passou_pelo_brain, extra)."""
     handler = FERRAMENTAS.get(fc.name)
     if handler is None:
         print(f"[voz] ferramenta desconhecida: {fc.name!r}")
         return "Essa ferramenta não existe.", False, None
 
+    if fc.name in live.SO_DONO and not _eh_dono(brain.sessions.get(chat_id)):
+        print(f"[voz] convidado tentou usar {fc.name!r}")
+        return "Isso só o dono pode pedir.", False, None
+
     ctx = {"ws": ws, "estado": estado, "chat_id": chat_id, "timers": timers}
     return await handler(fc.args or {}, ctx)
-
-    print(f"[voz] ferramenta desconhecida: {fc.name!r}")
-    return "Essa ferramenta não existe.", False, None
 
 
 async def _da_live(ws: WebSocket, estado: dict, sessao, chat_id: str, timers: set):
@@ -516,6 +567,9 @@ async def voz(ws: WebSocket):
 
     chat_id = str(inicio.get("chat_id") or "default")
     sessao = brain.sessions.get(chat_id)
+    
+    if inicio.get("nova_sessao"):
+        sessao.reiniciar_telas()
 
     timers: set = set()
     estado = {"live": None}
@@ -573,6 +627,8 @@ async def voz(ws: WebSocket):
                 ):
                     reconectar = True
                     saudar = True
+                    
+            estado["live"] = None
 
             if not reconectar:
                 break

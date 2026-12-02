@@ -1014,8 +1014,13 @@ class Brain:
     # ----------------------------------------------------------
     # ENTRY POINT — lida com múltiplas tarefas
     # ----------------------------------------------------------
-
+    
     def process(self, message, chat_id: str = "default"):
+        sessao = self.sessions.get(chat_id)
+        with sessao.lock:
+            return self._process(message, chat_id)
+
+    def _process(self, message, chat_id: str = "default"):
         sessao = self.sessions.get(chat_id)
         texto = str(message or "")
 
@@ -1154,17 +1159,15 @@ class Brain:
                 self.memoria_fixa, original_message
             )
             lembrancas = self._lembrancas_relevantes(mensagem_original)
-            if lembrancas:
-                memoria_fixa_txt += (
-                    "\n\nLEMBRANÇAS APRENDIDAS EM CONVERSAS (use só se forem "
-                    "relevantes para a pergunta; nunca para enfeitar a resposta):\n"
-                    + lembrancas
-                )
+            partes = []
             if contexto_memoria_fixa:
-                memoria_fixa_txt = (
-                    "INFORMAÇÕES FIXAS DA PYXIE (memory.json):\n"
-                    + contexto_memoria_fixa
+                partes.append("INFORMAÇÕES FIXAS DA PYXIE (memory.json):\n" + contexto_memoria_fixa)
+            if lembrancas:
+                partes.append(
+                    "LEMBRANÇAS APRENDIDAS EM CONVERSAS (use só se forem relevantes "
+                    "para a pergunta; nunca para enfeitar a resposta):\n" + lembrancas
                 )
+            memoria_fixa_txt = "\n\n".join(partes)
 
         # Histórico + entidade: pode ir a qualquer provedor.
         contexto_final = (
@@ -1252,14 +1255,15 @@ class Brain:
     def process_voz(self, message, chat_id: str = "default"):
         """Entrada do modo conversa: igual ao process, sem memória fixa."""
         sessao = self.sessions.get(chat_id)
-        sessao.restrito = True
-        try:
-            return self.process(message, chat_id=chat_id)
-        finally:
-            sessao.restrito = False
-            sessao.regeneracao_pergunta = None
-            sessao.regeneracao_contexto = None
-            sessao.regeneracao_memoria_fixa = ""    
+        with sessao.lock:
+            sessao.restrito = True
+            try:
+                return self._process(message, chat_id)
+            finally:
+                sessao.restrito = False
+                sessao.regeneracao_pergunta = None
+                sessao.regeneracao_contexto = None
+                sessao.regeneracao_memoria_fixa = ""    
         
     
     

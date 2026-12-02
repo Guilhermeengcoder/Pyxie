@@ -4455,8 +4455,14 @@ const vozResultados = document.getElementById("voz-resultados");
 const vozResultadosLista = document.getElementById("voz-resultados-lista");
 const vozResultadosFechar = document.getElementById("voz-resultados-fechar");
 
-const VOZ_MAX_RESULTADOS = 8;
-let vozUrlsImagens = [];
+const vozAbas = document.getElementById("voz-abas");
+const vozBotaoMudo = document.getElementById("voz-mudo");
+
+const VOZ_MAX_TELAS = 8;          // igual a MAX_TELAS no servidor
+const vozTelas = new Map();       // numero -> { aba, cartao, urls }
+let vozTelaAtiva = null;
+let vozMudo = false;
+let vozNovaSessao = true;
 
 const VOZ_TAXA_SAIDA = 24000;
 const VOZ_MAX_TENTATIVAS = 3;
@@ -4480,7 +4486,8 @@ let vozProximo = 0;
 let vozFontes = [];
 
 function definirStatusVoz(texto) {
-    vozStatus.textContent = texto;
+    vozStatus.textContent =
+        vozMudo && texto === "Ouvindo..." ? "Microfone silenciado" : texto;
 }
 
 function limparLegendasVoz() {
@@ -4590,13 +4597,51 @@ function tocarBipeVoz() {
 
 // ----- Painel de resultados dentro do modo conversa -----
 
-function limparResultadosVoz() {
-    vozUrlsImagens.forEach(u => URL.revokeObjectURL(u));
-    vozUrlsImagens = [];
+function mostrarPainelVoz() {
+    if (vozTelas.size) vozResultados.hidden = false;
+}
 
-    vozResultadosLista.replaceChildren();
+function esconderPainelVoz() {
     vozResultados.hidden = true;
-    vozOverlay.classList.remove("com-resultados");
+}
+
+function selecionarTelaVoz(n) {
+    if (!vozTelas.has(n)) return false;
+
+    vozTelas.forEach((t, k) => {
+        const ativa = k === n;
+        t.cartao.hidden = !ativa;
+        t.aba.classList.toggle("ativa", ativa);
+        t.aba.setAttribute("aria-selected", String(ativa));
+    });
+
+    vozTelaAtiva = n;
+    mostrarPainelVoz();
+    vozResultadosLista.scrollTop = 0;
+    return true;
+}
+
+function removerTelaVoz(n) {
+    const t = vozTelas.get(n);
+    if (!t) return;
+
+    t.aba.remove();
+    t.cartao.remove();
+    t.urls.forEach(u => URL.revokeObjectURL(u));
+    vozTelas.delete(n);
+
+    if (!vozTelas.size) {
+        vozTelaAtiva = null;
+        esconderPainelVoz();
+    } else if (vozTelaAtiva === n) {
+        selecionarTelaVoz([...vozTelas.keys()].pop());
+    }
+}
+
+function limparResultadosVoz() {
+    [...vozTelas.keys()].forEach(removerTelaVoz);
+    vozTelaAtiva = null;
+    vozResultados.hidden = true;
 }
 
 function mostrarResultadoNoOverlay(msg) {
@@ -4604,8 +4649,23 @@ function mostrarResultadoNoOverlay(msg) {
         return;
     }
 
+    const n = Number.isInteger(msg.tela)
+        ? msg.tela
+        : Math.max(0, ...vozTelas.keys()) + 1;
+
+    if (vozTelas.has(n)) removerTelaVoz(n);
+
+    const aba = document.createElement("button");
+    aba.type = "button";
+    aba.className = "voz-aba";
+    aba.setAttribute("role", "tab");
+    aba.textContent = "Tela " + n;
+    aba.title = msg.pedido || "Tela " + n;
+    aba.addEventListener("click", () => selecionarTelaVoz(n));
+
     const cartao = document.createElement("article");
     cartao.className = "voz-resultado";
+    cartao.hidden = true;
 
     if (msg.pedido) {
         const pedido = document.createElement("div");
@@ -4620,6 +4680,8 @@ function mostrarResultadoNoOverlay(msg) {
     const conteudo = document.createElement("div");
     conteudo.className = "conteudo-resposta";
 
+    const urls = [];
+
     if (msg.imagem_id) {
         const figura = document.createElement("img");
         figura.className = "imagem-gerada";
@@ -4631,8 +4693,9 @@ function mostrarResultadoNoOverlay(msg) {
                 return r.blob();
             })
             .then(blob => {
+                if (!vozTelas.has(n)) return;   // a tela foi fechada antes de carregar
                 const url = URL.createObjectURL(blob);
-                vozUrlsImagens.push(url);
+                urls.push(url);
                 figura.src = url;
             })
             .catch(() => figura.remove());
@@ -4644,21 +4707,45 @@ function mostrarResultadoNoOverlay(msg) {
 
     corpo.appendChild(conteudo);
     cartao.appendChild(corpo);
+
+    vozTelas.set(n, { aba, cartao, urls });
+    vozAbas.appendChild(aba);
     vozResultadosLista.appendChild(cartao);
 
-    while (vozResultadosLista.children.length > VOZ_MAX_RESULTADOS) {
-        vozResultadosLista.firstElementChild.remove();
+    while (vozTelas.size > VOZ_MAX_TELAS) {
+        removerTelaVoz(vozTelas.keys().next().value);
     }
 
-    vozResultados.hidden = false;
-    vozOverlay.classList.add("com-resultados");
-
-    // O resultado novo aparece no topo da área, pronto para ler.
-    cartao.scrollIntoView({ block: "start" });
+    selecionarTelaVoz(n);
 }
 
 if (vozResultadosFechar) {
-    vozResultadosFechar.addEventListener("click", limparResultadosVoz);
+    vozResultadosFechar.addEventListener("click", esconderPainelVoz);
+}
+
+function definirMudoVoz(mudo) {
+    vozMudo = mudo;
+
+    if (vozBotaoMudo) {
+        const descricao = mudo ? "Reativar microfone" : "Silenciar microfone";
+        vozBotaoMudo.textContent = mudo ? "🔇" : "🎙️";
+        vozBotaoMudo.title = descricao;
+        vozBotaoMudo.setAttribute("aria-label", descricao);
+        vozBotaoMudo.setAttribute("aria-pressed", String(mudo));
+    }
+
+    // Avisa a Live que o áudio parou, para ela não esperar mais fala.
+    if (mudo && vozWs && vozWs.readyState === WebSocket.OPEN) {
+        vozWs.send(JSON.stringify({ acao: "fim_audio" }));
+    }
+
+    if (vozPronta) {
+        definirStatusVoz("Ouvindo...");
+    }
+}
+
+if (vozBotaoMudo) {
+    vozBotaoMudo.addEventListener("click", () => definirMudoVoz(!vozMudo));
 }
 
 function adicionarResultadoVozAoChat(msg) {
@@ -4694,7 +4781,8 @@ function abrirWsVoz() {
     ws.onopen = () => {
         ws.send(JSON.stringify({
             token: obterToken(),
-            chat_id: vozChatId
+            chat_id: vozChatId,
+            nova_sessao: vozNovaSessao
         }));
     };
 
@@ -4722,6 +4810,7 @@ function abrirWsVoz() {
             case "pronto":
                 vozPronta = true;
                 vozJaConectou = true;
+                vozNovaSessao = false;
                 vozTentativas = 0;
                 definirStatusVoz("Ouvindo...");
                 break;
@@ -4778,7 +4867,15 @@ function abrirWsVoz() {
                 break;
 
             case "ocultar":
-                limparResultadosVoz();
+                esconderPainelVoz();
+                break;
+
+            case "abrir_tela":
+                selecionarTelaVoz(msg.tela);
+                break;
+
+            case "fechar_tela":
+                removerTelaVoz(msg.tela);
                 break;
 
             default:
@@ -4877,6 +4974,8 @@ async function iniciarVoz() {
     vozChatId = conversa.id;
     vozTentativas = 0;
     vozJaConectou = false;
+    vozNovaSessao = true;
+    definirMudoVoz(false);
 
     pararLeitura();
     limparLegendasVoz();
@@ -4906,6 +5005,7 @@ async function iniciarVoz() {
 
         // Cada bloco de 100 ms de PCM16 vai direto para o servidor.
         vozNo.port.onmessage = (evento) => {
+            if (vozMudo) return;
             if (vozWs && vozPronta && vozWs.readyState === WebSocket.OPEN) {
                 vozWs.send(evento.data);
             }
@@ -4972,6 +5072,7 @@ function encerrarVoz() {
 
     limparResultadosVoz();
     vozOverlay.hidden = true;
+    definirMudoVoz(false);-
     limparLegendasVoz();
 }
 
@@ -4982,12 +5083,6 @@ if (botaoVoz) {
 if (vozEncerrar) {
     vozEncerrar.addEventListener("click", encerrarVoz);
 }
-
-document.addEventListener("keydown", (evento) => {
-    if (evento.key === "Escape" && vozAtiva) {
-        encerrarVoz();
-    }
-});
 
 // ========================================
 // LEMBRETES NO CHAT DE TEXTO
