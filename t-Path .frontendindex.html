@@ -1,0 +1,48 @@
+[1mdiff --git a/api/main.py b/api/main.py[m
+[1mindex dc7cb16..ccb7fa8 100644[m
+[1m--- a/api/main.py[m
+[1m+++ b/api/main.py[m
+[36m@@ -2,7 +2,10 @@[m [mimport os[m
+ import secrets[m
+ import uuid[m
+ from typing import List, Literal, Optional[m
+[32m+[m[32mfrom core import sandbox[m
+ [m
+[32m+[m
+[32m+[m[32mfrom core.llm_erros import ErroLLM, ErroCota, mensagem_de_erro_llm[m
+ from fastapi import Depends, FastAPI, Header, HTTPException[m
+ [m
+ from core import edicao_arquivo[m
+[36m@@ -21,7 +24,6 @@[m [mfrom core import usage_servicos[m
+ from core import db[m
+ from core import galeria[m
+ from core import projetos[m
+[31m-from core.llm_erros import ErroLLM, mensagem_de_erro_llm[m
+ from core.filtro_segredos import detectar_segredos[m
+ from api import voz[m
+ from core import resumo_arquivo[m
+[36m@@ -521,6 +523,24 @@[m [mdef perguntar_no_projeto(projeto_id: int, pergunta: PerguntaProjeto):[m
+         "aviso": llm.aviso_da_requisicao(),[m
+     }[m
+     [m
+[32m+[m[32mclass Execucao(BaseModel):[m
+[32m+[m[32m    linguagem: str[m
+[32m+[m[32m    codigo: str[m
+[32m+[m[32m    stdin: str = ""[m
+[32m+[m
+[32m+[m
+[32m+[m[32m@app.post("/executar", dependencies=[Depends(exigir_token)])[m
+[32m+[m[32mdef executar_codigo(e: Execucao):[m
+[32m+[m[32m    try:[m
+[32m+[m[32m        return sandbox.executar(e.linguagem, e.codigo, e.stdin)[m
+[32m+[m[32m    except ValueError as erro:[m
+[32m+[m[32m        raise HTTPException(status_code=400, detail=str(erro))[m
+[32m+[m[32m    except ErroCota:[m
+[32m+[m[32m        raise HTTPException(status_code=429, detail="Limite diário de execuções atingido.")[m
+[32m+[m[32m    except ErroLLM as erro:[m
+[32m+[m[32m        print(f"[sandbox] {erro}")[m
+[32m+[m[32m        raise HTTPException(status_code=503, detail="O sandbox não está disponível agora.")[m
+[32m+[m[41m    [m
+ @app.get("/lembretes/vencidos", dependencies=[Depends(exigir_token)])[m
+ def lembretes_vencidos():[m
+     try:[m

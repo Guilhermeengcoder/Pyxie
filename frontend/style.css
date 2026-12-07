@@ -4637,3 +4637,53 @@ button:focus-visible {
 .voz-codigo .code-block {
     margin: 0;
 }
+
+/* ================================
+   RUNNER DE CÓDIGO
+================================ */
+
+.code-block-acoes { display: flex; gap: 6px; flex-shrink: 0; }
+
+.runner-console {
+    border-top: 1px solid var(--borda);
+    background: #07070d;
+    font-size: 12px;
+}
+.runner-console[hidden] { display: none; }
+
+.runner-topo {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; padding: 6px 10px; color: var(--texto-suave);
+}
+
+.runner-saida {
+    margin: 0; padding: 10px 12px; max-height: 260px; overflow: auto;
+    white-space: pre-wrap; overflow-wrap: anywhere;
+    font-family: Consolas, "Courier New", monospace; line-height: 1.55;
+    color: #e6e6e6;
+}
+.runner-saida .runner-err { color: #ff7e96; }
+.runner-saida .runner-vazio { color: var(--texto-suave); font-style: italic; }
+
+.runner-entrada { padding: 0 10px 8px; color: var(--texto-suave); }
+.runner-entrada summary { cursor: pointer; }
+.runner-entrada textarea {
+    width: 100%; margin-top: 6px; padding: 6px 8px; resize: vertical;
+    border: 1px solid var(--borda-input); border-radius: 8px;
+    background: var(--bg-input); color: var(--texto);
+    font-family: Consolas, monospace; font-size: 12px;
+}
+
+.voz-codigo .runner-console {
+    border: 1px solid var(--px-border, #2a2a2a);
+    border-radius: 10px;
+}
+
+.code-block-acoes { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.code-run-button { border-color: rgba(240, 45, 80, 0.5); color: #ff7e96; }
+.code-run-button:disabled { opacity: 0.6; cursor: wait; }
+.code-saida { padding: 10px 14px; border-top: 1px solid var(--borda); background: #0a0a0f; font-size: 13px; }
+.code-saida[hidden] { display: none; }
+.code-saida-erro .code-saida-topo { color: #ff9a9a; }
+.code-saida-rotulo { margin: 8px 0 2px; color: var(--texto-suave); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
+.code-saida pre { margin: 0; padding: 0; background: transparent; white-space: pre-wrap; overflow-wrap: anywhere; font-family: Consolas, "Courier New", monospace; }

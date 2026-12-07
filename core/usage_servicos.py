@@ -40,6 +40,9 @@ SERVICOS = {
     "gemini_live": {
         "periodo": "dia", "unidade": "tokens", "limite_env": "GEMINI_LIVE_LIMITE_DIA",
     },
+    "sandbox": {
+        "periodo": "dia", "unidade": "execuções", "limite_env": "SANDBOX_LIMITE_DIA",
+    },
 }
 
 _lock = threading.RLock()

@@ -442,10 +442,12 @@ function novaConversa() {
 
 const VOZ_TELA_CODIGO = 0;        // o servidor numera as telas a partir de 1
 let vozCodigoModo = "previa";     // "previa" ou "codigo"
+let vozConsoleAtual = null;
 
 const EXT_CODIGO = {
     html: "html", javascript: "js", python: "py", css: "css",
-    java: "java", c: "c", cpp: "cpp", sql: "sql", bash: "sh"
+    java: "java", c: "c", cpp: "cpp", sql: "sql", bash: "sh",
+    rust: "rs", go: "go", csharp: "cs"
 };
 
 // Bloqueia toda rede dentro da prévia: o código gerado não envia nada para fora.
@@ -1415,6 +1417,41 @@ function criarBotaoAcao(nomeIcone, descricao, classeAdicional = "") {
     return botaoAcao;
 }
 
+let sandboxConfirmado = false;
+
+function criarBotaoExecutar(bloco, codigo, linguagem) {
+    const botaoExec = document.createElement("button");
+    botaoExec.type = "button";
+    botaoExec.classList.add("copy-button", "code-copy-button");
+    botaoExec.textContent = "▶ Executar";
+    botaoExec.title = "Executar este código";
+
+    let painel = null;
+
+    botaoExec.addEventListener("click", async () => {
+        if (PyxieRunner.ehRemota(linguagem) && !sandboxConfirmado) {
+            if (!confirm(
+                "Este código será enviado a um sandbox externo para ser " +
+                "compilado e executado. Continuar?"
+            )) return;
+            sandboxConfirmado = true;
+        }
+
+        if (!painel) {
+            painel = PyxieRunner.criarConsole();
+            bloco.appendChild(painel.el);
+        }
+
+        botaoExec.disabled = true;
+        try {
+            await PyxieRunner.executarComConsole(painel, linguagem, codigo, painel.stdin());
+        } finally {
+            botaoExec.disabled = false;
+        }
+    });
+
+    return botaoExec;
+}
 
 
 /**
@@ -1423,6 +1460,40 @@ function criarBotaoAcao(nomeIcone, descricao, classeAdicional = "") {
  */
 
 // Cria um botão de cópia para cada bloco de código.
+const EXEC_LINGUAGENS = new Set([
+    "python", "py", "javascript", "js", "node", "typescript", "ts",
+    "c", "cpp", "c++", "java", "bash", "sh", "go", "rust", "php", "ruby", "sql"
+]);
+
+function mostrarSaidaExecucao(alvo, r) {
+    alvo.innerHTML = "";
+    alvo.hidden = false;
+    alvo.classList.toggle("code-saida-erro", !r.ok);
+
+    const tempo = typeof r.tempo === "number" ? ` em ${r.tempo.toFixed(2)}s` : "";
+    const cab = document.createElement("div");
+    cab.classList.add("code-saida-topo");
+    cab.textContent = (r.ok ? "✅ " : "❌ ") + (r.status || "Sem status") + tempo;
+    alvo.appendChild(cab);
+
+    [["Compilação", r.compilacao], ["Saída", r.saida], ["Erros", r.erros]].forEach(([nome, texto]) => {
+        if (!texto) return;
+        const rotulo = document.createElement("div");
+        rotulo.classList.add("code-saida-rotulo");
+        rotulo.textContent = nome;
+        const pre = document.createElement("pre");
+        pre.textContent = texto;   // nunca HTML
+        alvo.append(rotulo, pre);
+    });
+
+    if (r.ok && !r.saida && !r.erros) {
+        const vazio = document.createElement("div");
+        vazio.classList.add("code-saida-rotulo");
+        vazio.textContent = "(o programa não imprimiu nada)";
+        alvo.appendChild(vazio);
+    }
+}
+
 function criarBlocoCodigo(codigo, linguagem) {
     const bloco = document.createElement("div");
     bloco.classList.add("code-block");
@@ -1434,6 +1505,46 @@ function criarBlocoCodigo(codigo, linguagem) {
     nomeLinguagem.classList.add("code-block-language");
     nomeLinguagem.textContent = linguagem || "código";
 
+    const acoes = document.createElement("div");
+    acoes.classList.add("code-block-acoes");
+
+    const saida = document.createElement("div");
+    saida.classList.add("code-saida");
+    saida.hidden = true;
+
+    if (linguagem && EXEC_LINGUAGENS.has(linguagem.toLowerCase())) {
+        const executar = document.createElement("button");
+        executar.type = "button";
+        executar.classList.add("copy-button", "code-copy-button", "code-run-button");
+        executar.textContent = "▶ Executar";
+        executar.title = "Executa em uma sandbox externa (o código sai do servidor)";
+
+        executar.addEventListener("click", async () => {
+            executar.disabled = true;
+            executar.textContent = "Executando...";
+            try {
+                const resp = await apiFetch("/executar", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ codigo: codigo, linguagem: linguagem })
+                });
+                let dados = {};
+                try { dados = await resp.json(); } catch (_) { }
+                if (!resp.ok) throw new Error(dados.detail || `Erro HTTP ${resp.status}`);
+                mostrarSaidaExecucao(saida, dados);
+            } catch (erro) {
+                mostrarSaidaExecucao(saida, {
+                    ok: false, status: "Erro", erros: erro.message || "Não consegui executar."
+                });
+            } finally {
+                executar.disabled = false;
+                executar.textContent = "▶ Executar";
+            }
+        });
+
+        acoes.appendChild(executar);
+    }
+
     const copiar = document.createElement("button");
     copiar.type = "button";
     copiar.classList.add("copy-button", "code-copy-button");
@@ -1444,33 +1555,23 @@ function criarBlocoCodigo(codigo, linguagem) {
         try {
             await copiarTexto(codigo);
             copiar.textContent = "Copiado!";
-
-            setTimeout(() => {
-                copiar.textContent = "Copiar código";
-            }, 1500);
+            setTimeout(() => { copiar.textContent = "Copiar código"; }, 1500);
         } catch (erro) {
             console.error("Não foi possível copiar o código:", erro);
             mostrarAviso("Não foi possível copiar o código.");
         }
     });
 
-    cabecalho.appendChild(nomeLinguagem);
-    cabecalho.appendChild(copiar);
+    acoes.appendChild(copiar);
+    cabecalho.append(nomeLinguagem, acoes);
 
     const pre = document.createElement("pre");
     const code = document.createElement("code");
-
-    // O conteúdo da IA nunca é interpretado como HTML.
-    code.textContent = codigo;
-
-    if (linguagem) {
-        code.classList.add("language-" + linguagem);
-    }
+    code.textContent = codigo;   // o conteúdo da IA nunca é interpretado como HTML
+    if (linguagem) code.classList.add("language-" + linguagem);
 
     pre.appendChild(code);
-    bloco.appendChild(cabecalho);
-    bloco.appendChild(pre);
-
+    bloco.append(cabecalho, pre, saida);
     return bloco;
 }
 
@@ -1921,17 +2022,24 @@ function nomeEditado(nome) {
     return i > 0 ? nome.slice(0, i) + "-editado" + nome.slice(i) : nome + "-editado";
 }
 
-function baixarArquivo(nome, conteudo) {
-    const blob = new Blob([conteudo], { type: "text/plain;charset=utf-8" });
+function baixarArquivo(nome, conteudo, base64 = false) {
+    let blob;
+    if (base64) {
+        const bin = atob(conteudo);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const ext = (nome.split(".").pop() || "").toLowerCase();
+        blob = new Blob([bytes], { type: MIME_POR_EXT[ext] || "application/octet-stream" });
+    } else {
+        blob = new Blob([conteudo], { type: "text/plain;charset=utf-8" });
+    }
     const url = URL.createObjectURL(blob);
-
     const link = document.createElement("a");
     link.href = url;
     link.download = nome;
     document.body.appendChild(link);
     link.click();
     link.remove();
-
     setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
@@ -1949,7 +2057,7 @@ function criarCartaoArquivo(arq) {
     baixar.classList.add("camera-btn", "camera-btn-principal");
     baixar.textContent = "Baixar";
     baixar.addEventListener("click", () =>
-        baixarArquivo(nomeEditado(arq.nome), arq.conteudo)
+        baixarArquivo(nomeEditado(arq.nome), arq.conteudo, !!arq.base64)
     );
 
     const reeditar = document.createElement("button");
@@ -1958,7 +2066,8 @@ function criarCartaoArquivo(arq) {
     reeditar.textContent = "Editar de novo";
     reeditar.addEventListener("click", () => {
         if (pendenteId) return;
-        definirArquivoPendente(arq.nome, arq.conteudo);
+        if (arq.base64) definirArquivoPendente(arq.nome, null, arq.conteudo);
+        else definirArquivoPendente(arq.nome, arq.conteudo);
         input.focus();
     });
 
@@ -2924,6 +3033,35 @@ function removerImagemPendente() {
 const MAX_TEXTO_KB = 500;
 const EXT_TEXTO = /\.(txt|md|py|js|json|csv|html|css|sql|ya?ml|ini|log)$/i;
 let arquivoPendente = null;
+const EXT_BINARIO = /\.(pdf|docx|xlsx|csv)$/i;
+const MAX_BINARIO_MB = 8;
+const MIME_POR_EXT = {
+    pdf: "application/pdf",
+    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    csv: "text/csv"
+};
+
+function arquivoParaBase64(arquivo) {
+    return new Promise((resolve, reject) => {
+        const leitor = new FileReader();
+        leitor.onload = () => resolve(String(leitor.result).split(",")[1] || "");
+        leitor.onerror = () => reject(leitor.error);
+        leitor.readAsDataURL(arquivo);
+    });
+}
+
+async function adicionarArquivoBinario(arquivo) {
+    if (arquivo.size > MAX_BINARIO_MB * 1024 * 1024) {
+        mostrarAviso(`O arquivo passa de ${MAX_BINARIO_MB} MB.`);
+        return;
+    }
+    try {
+        definirArquivoPendente(arquivo.name, null, await arquivoParaBase64(arquivo));
+    } catch (_) {
+        mostrarAviso("Não consegui ler esse arquivo.");
+    }
+}
 
 function removerArquivoPendente() {
     arquivoPendente = null;
@@ -2933,6 +3071,11 @@ function removerArquivoPendente() {
 }
 
 async function adicionarArquivoTexto(arquivo) {
+    if (EXT_BINARIO.test(arquivo.name)) {
+        await adicionarArquivoBinario(arquivo);
+        return;
+    }
+
     if (!EXT_TEXTO.test(arquivo.name)) {
         mostrarAviso("Aceito imagens e arquivos de texto/código (.txt, .md, .py, .json, .csv...).");
         return;
@@ -2956,22 +3099,22 @@ async function adicionarArquivoTexto(arquivo) {
         return;
     }
 
-        definirArquivoPendente(arquivo.name, conteudo);
+    definirArquivoPendente(arquivo.name, conteudo);
 }
 
-function definirArquivoPendente(nome, conteudo) {
+function definirArquivoPendente(nome, conteudo, b64 = null) {
     removerImagemPendente();
     removerArquivoPendente();
 
-    arquivoPendente = { nome, conteudo };
+    arquivoPendente = { nome, conteudo, b64 };
 
     const chip = document.createElement("div");
     chip.id = "previa-arquivo";
     chip.className = "previa-arquivo";
 
+    const bytes = b64 ? b64.length * 0.75 : (conteudo || "").length;
     const rotulo = document.createElement("span");
-    rotulo.textContent =
-        "📎 " + nome + " (" + Math.max(1, Math.round(conteudo.length / 1024)) + " KB)";
+    rotulo.textContent = "📎 " + nome + " (" + Math.max(1, Math.round(bytes / 1024)) + " KB)";
 
     const remover = document.createElement("button");
     remover.type = "button";
@@ -2982,7 +3125,7 @@ function definirArquivoPendente(nome, conteudo) {
     chip.append(rotulo, remover);
     previa.insertAdjacentElement("afterend", chip);
 
-    input.placeholder = "O que fazer neste arquivo? (ex.: troque X por Y)";
+    input.placeholder = "O que fazer neste arquivo? (ex.: resuma, verifique, adicione uma coluna)";
 }
 
 // Ponto de entrada comum: seletor de arquivo, colar, arrastar
@@ -3286,7 +3429,8 @@ async function enviarMensagem() {
                 chat_id: conversa.id,
                 historico: historico,
                 imagem: imagem ? imagem.dataUrl : null,
-                arquivo: arquivo ? { nome: arquivo.nome, conteudo: arquivo.conteudo } : null
+                arquivo: arquivo && !arquivo.b64 ? { nome: arquivo.nome, conteudo: arquivo.conteudo } : null,
+                arquivo_bin: arquivo && arquivo.b64 ? { nome: arquivo.nome, dados: arquivo.b64 } : null
             };
 
         const resposta = await apiFetch(url, {
@@ -4663,6 +4807,7 @@ function removerTelaVoz(n) {
     t.cartao.remove();
     t.urls.forEach(u => URL.revokeObjectURL(u));
     vozTelas.delete(n);
+    if (n === VOZ_TELA_CODIGO) vozConsoleAtual = null;
 
     if (!vozTelas.size) {
         vozTelaAtiva = null;
@@ -4759,6 +4904,31 @@ if (vozResultadosFechar) {
     vozResultadosFechar.addEventListener("click", esconderPainelVoz);
 }
 
+async function executarCodigoDaLive(msg) {
+    const painel = vozTelas.has(VOZ_TELA_CODIGO) ? vozConsoleAtual : null;
+    let r;
+
+    if (painel) {
+        definirPainelVoz("live");
+        selecionarTelaVoz(VOZ_TELA_CODIGO);
+        r = await PyxieRunner.executarComConsole(
+            painel, msg.linguagem, msg.conteudo, msg.entrada || ""
+        );
+    } else {
+        try {
+            r = await PyxieRunner.executar(msg.linguagem, msg.conteudo, { stdin: msg.entrada || "" });
+        } catch (e) {
+            r = { ok: false, stdout: "", stderr: String((e && e.message) || e), motor: "erro" };
+        }
+    }
+
+    if (vozWs && vozWs.readyState === WebSocket.OPEN) {
+        vozWs.send(JSON.stringify({
+            acao: "resultado_execucao", id: msg.id, resultado: r
+        }));
+    }
+}
+
 function mostrarCodigoNoOverlay(msg) {
     if (!msg || typeof msg.conteudo !== "string") return;
 
@@ -4801,6 +4971,9 @@ function mostrarCodigoNoOverlay(msg) {
     const btnCodigo = temPrevia ? criarBotao("Código") : null;
     const btnCopiar = criarBotao("Copiar");
     const btnBaixar = criarBotao("Baixar");
+    const podeExecutar = window.PyxieRunner && PyxieRunner.suportada(msg.linguagem);
+    const btnExecutar = podeExecutar ? criarBotao("▶ Executar") : null;
+    const consolePainel = PyxieRunner.criarConsole({ oculto: true });
 
     // Prévia isolada: sem allow-same-origin, o código não alcança o token.
     let iframe = null;
@@ -4813,7 +4986,7 @@ function mostrarCodigoNoOverlay(msg) {
         iframe.srcdoc = montarSrcdocPrevia(msg.conteudo);
     }
 
-    const bloco = criarBlocoCodigo(msg.conteudo, msg.linguagem);
+        const bloco = criarBlocoCodigo(msg.conteudo, msg.linguagem, { executar: false });
 
     if (window.hljs) {
         try {
@@ -4851,11 +5024,27 @@ function mostrarCodigoNoOverlay(msg) {
         baixarArquivo(slug + "." + ext, msg.conteudo);
     });
 
+    if (btnExecutar) {
+        btnExecutar.addEventListener("click", async () => {
+            btnExecutar.disabled = true;
+            try {
+                await PyxieRunner.executarComConsole(
+                    consolePainel, msg.linguagem, msg.conteudo, consolePainel.stdin()
+                );
+            } finally {
+                btnExecutar.disabled = false;
+            }
+        });
+    }
+
     cartao.appendChild(barra);
     if (iframe) cartao.appendChild(iframe);
     cartao.appendChild(bloco);
+    cartao.appendChild(consolePainel.el);
 
     aplicarModo(modo);
+
+    vozConsoleAtual = consolePainel;
 
     vozTelas.set(VOZ_TELA_CODIGO, { aba, cartao, urls: [] });
     vozAbas.appendChild(aba);
@@ -5193,8 +5382,25 @@ function abrirWsVoz() {
                 break;
 
             case "codigo":
+                console.log("[codigo recebido]", msg.nome, msg.linguagem, (msg.conteudo || "").length);
                 if (vozPainel !== "live") definirPainelVoz("live");
                 mostrarCodigoNoOverlay(msg);
+                break;
+
+            case "executar":
+                executarCodigoDaLive(msg);
+                break;
+
+            case "saida_execucao":
+                if (vozConsoleAtual && msg.resultado) {
+                    definirPainelVoz("live");
+                    selecionarTelaVoz(VOZ_TELA_CODIGO);
+                    vozConsoleAtual.exibir(msg.resultado);
+                }
+                break;
+
+            case "executando":
+                definirStatusVoz(msg.ativo ? "Executando..." : "Ouvindo...");
                 break;
 
             case "gerando":

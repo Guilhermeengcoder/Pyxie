@@ -2,7 +2,10 @@ import os
 import secrets
 import uuid
 from typing import List, Literal, Optional
+from core import sandbox
 
+
+from core.llm_erros import ErroLLM, ErroCota, mensagem_de_erro_llm
 from fastapi import Depends, FastAPI, Header, HTTPException
 
 from core import edicao_arquivo
@@ -21,12 +24,13 @@ from core import usage_servicos
 from core import db
 from core import galeria
 from core import projetos
-from core.llm_erros import ErroLLM, mensagem_de_erro_llm
 from core.filtro_segredos import detectar_segredos
 from api import voz
 from core import resumo_arquivo
 from core import reminder
 from core.memory import storage as memoria_storage
+from core import arquivos_office
+from core import executor
 
 
 # Sem /docs nem /openapi.json públicos: não mostram o mapa da API a estranhos.
@@ -73,6 +77,9 @@ class ArquivoChat(BaseModel):
     nome: str
     conteudo: str
     
+class ArquivoBinario(BaseModel):
+    nome: str
+    dados: str   # base64 puro, sem "data:..."    
 
 class Pergunta(BaseModel):
     mensagem: str = ""
@@ -81,6 +88,7 @@ class Pergunta(BaseModel):
     historico: Optional[List[MensagemHistorico]] = None
     imagem: Optional[str] = None
     arquivo: Optional[ArquivoChat] = None
+    arquivo_bin: Optional[ArquivoBinario] = None
 
 
 class NovoModo(BaseModel):
@@ -126,6 +134,15 @@ def _uso_atual() -> dict:
     dados["modo"] = llm_config.obter_modo()
     return dados
 
+class Execucao(BaseModel):
+    codigo: str
+    linguagem: str = "python"
+    entrada: str = ""
+
+@app.post("/executar", dependencies=[Depends(exigir_token)])
+def executar_codigo(e: Execucao):
+    return executor.executar(e.codigo, e.linguagem, e.entrada)
+
 
 
 # IMPORTANTE: estes endpoints são "def" (não "async def") de propósito.
@@ -147,10 +164,55 @@ def perguntar(pergunta: Pergunta):
         ):
             raise HTTPException(status_code=400, detail="Imagem inválida ou grande demais.")
 
-    if not pergunta.mensagem.strip() and not pergunta.imagem and not pergunta.arquivo:
-        raise HTTPException(status_code=400, detail="Mensagem vazia.")
+    if not pergunta.mensagem.strip() and not pergunta.imagem and not pergunta.arquivo and not pergunta.arquivo_bin:        
+       raise HTTPException(status_code=400, detail="Mensagem vazia.")
 
     mensagem = pergunta.mensagem
+    
+    if pergunta.arquivo_bin and not pergunta.imagem:
+        ab = pergunta.arquivo_bin
+
+        def _resp(texto, arquivo=None):
+            sessao.stm.add_message("user", f"[arquivo anexado: {ab.nome}] {pergunta.mensagem}")
+            sessao.stm.add_message("assistant", texto)
+            sessao.ultima_pergunta = pergunta.mensagem
+            return {
+                "resposta": texto,
+                "imagem_id": None,
+                "memoria_candidata": False,
+                "arquivo_editado": arquivo,
+                "uso": _uso_atual(),
+                "aviso": llm.aviso_da_requisicao(),
+            }
+
+        # Planilhas e documentos têm dados pessoais: nunca vão ao Gemini gratuito.
+        if not llm.provedor_confiavel():
+            return _resp("Planilhas e documentos só funcionam com o modelo Groq ativo, "
+                         "para não enviar seus dados ao Gemini. Troque o modo e envie de novo.")
+        try:
+            ext, dados = arquivos_office.preparar(ab.nome, ab.dados)
+
+            if arquivos_office.pedido_de_edicao(mensagem):
+                r = arquivos_office.editar(ext, ab.nome, dados, mensagem)
+                return _resp(r["resposta"], r["arquivo"])
+
+            # Mantém a mensagem abaixo do limite "longo" (que mandaria ao Gemini).
+            limite = max(1500, 5400 - len(mensagem))
+            texto_arq = arquivos_office.extrair_texto(ext, ab.nome, dados, mensagem, limite)
+        except arquivos_office.ArquivoInvalido as e:
+            return _resp(str(e))   # 200 de propósito: o front só mostra erro genérico em não-200
+        except ErroLLM as erro:
+            raise HTTPException(status_code=503, detail=mensagem_de_erro_llm(erro))
+
+        achados = detectar_segredos(texto_arq)
+        if achados:
+            return _resp("O arquivo parece ter senha ou chave (" + ", ".join(achados)
+                         + "). Remova esse trecho e envie de novo.")
+
+        mensagem = (
+            (mensagem.strip() or "Resuma o arquivo anexado.")
+            + f"\n\n[Arquivo anexado: {ab.nome}]\n```\n{texto_arq}\n```"
+        )
 
     if pergunta.arquivo and not pergunta.imagem:
         arq = pergunta.arquivo
@@ -520,6 +582,24 @@ def perguntar_no_projeto(projeto_id: int, pergunta: PerguntaProjeto):
         "uso": _uso_atual(),
         "aviso": llm.aviso_da_requisicao(),
     }
+    
+class Execucao(BaseModel):
+    linguagem: str
+    codigo: str
+    stdin: str = ""
+
+
+@app.post("/executar", dependencies=[Depends(exigir_token)])
+def executar_codigo(e: Execucao):
+    try:
+        return sandbox.executar(e.linguagem, e.codigo, e.stdin)
+    except ValueError as erro:
+        raise HTTPException(status_code=400, detail=str(erro))
+    except ErroCota:
+        raise HTTPException(status_code=429, detail="Limite diário de execuções atingido.")
+    except ErroLLM as erro:
+        print(f"[sandbox] {erro}")
+        raise HTTPException(status_code=503, detail="O sandbox não está disponível agora.")
     
 @app.get("/lembretes/vencidos", dependencies=[Depends(exigir_token)])
 def lembretes_vencidos():
