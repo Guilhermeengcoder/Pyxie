@@ -652,16 +652,24 @@ def eh_pedido_de_imagem(texto: str) -> bool:
         return False
     return bool(PEDIDO_IMAGEM.search(trecho))
 
-def tarefa_do_pedido(sessao, texto: str) -> str:
-    """conversa | longo | continuacao.
+REFERE_CONTEUDO = re.compile(
+    r"\b(codigo|arquivo|script|funcao|classe|metodo|trecho|linha|bug|erro|"
+    r"corrija|refatore|continue|continua)\b"
+)
 
-    longo: a mensagem em si é grande. continuacao: há conteúdo grande nas
-    últimas mensagens (o pedido provavelmente se refere a ele).
-    """
+
+def tarefa_do_pedido(sessao, texto: str) -> str:
+    """conversa | longo | continuacao."""
     if len(texto or "") >= LIMITE_LONGO_CHARS:
         return "longo"
-    anteriores = sessao.stm._messages[:-1][-4:]   # sem a mensagem atual
-    if any(len(m.content) >= LIMITE_LONGO_CHARS for m in anteriores):
+    if not REFERE_CONTEUDO.search(normalizar(texto or "")):
+        return "conversa"
+    anteriores = sessao.stm._messages[:-1][-6:]  # sem a mensagem atual
+    if any(
+        len(m.content) >= LIMITE_LONGO_CHARS
+        or ("```" in m.content and len(m.content) >= 1500)
+        for m in anteriores
+    ):
         return "continuacao"
     return "conversa"
 
@@ -873,6 +881,20 @@ class Brain:
             return ""
         itens = [m for m in itens if m.confidence >= 0.8][:limite]
         return "\n".join(f"- {m.content}" for m in itens)
+    
+    def _aprender_em_segundo_plano(self, mensagem, resposta, sessao):
+        if sessao.restrito or not resposta:
+            return
+        if sessao.stm.get_last_assistant_message() != resposta:
+            return  # houve erro, não aprende
+        pedido = mensagem.split("\n\n[Arquivo anexado:")[0][:2000]
+        if len(pedido.split()) < 4:
+            return
+        threading.Thread(
+            target=self._aprender_memorias,
+            args=(pedido, resposta[:2000], sessao, SIMULAR_MEMORIA),
+            daemon=True,
+        ).start()
     
     # ----------------------------------------------------------
     # EDIÇÃO DA MEMÓRIA FIXA (memory.json)
@@ -1151,7 +1173,11 @@ class Brain:
     ):
         grande = tarefa in ("longo", "continuacao")
         contexto_stm = sessao.stm.get_context_seletivo(
-            limite_total=LIMITE_HISTORICO_LONGO if grande else None
+            limite_total=(
+                LIMITE_HISTORICO_LONGO if grande
+                else LIMITE_HISTORICO_EXTENSO if extenso
+                else None
+            )
         )
         contexto_extra = sessao.context.get_entity() or ""
 
@@ -1164,16 +1190,6 @@ class Brain:
             elif m["role"] == "assistant":
                 linhas_historico.append(f"PYXIE: {m['content']}\n")
 
-        # Conteúdo extenso: histórico curto, só as mensagens mais recentes
-        # (cada mensagem entra inteira ou não entra).
-        if extenso and not grande:
-            escolhidas, total = [], 0
-            for linha in reversed(linhas_historico):
-                total += len(linha)
-                if total > LIMITE_HISTORICO_EXTENSO:
-                    break
-                escolhidas.append(linha)
-            linhas_historico = list(reversed(escolhidas))
 
         contexto_historico = "".join(linhas_historico)
 
@@ -1181,19 +1197,16 @@ class Brain:
         # extenso (economiza tokens e evita expor a memória em pedidos
         # grandes). O llm.py repete a checagem de confiança.
         memoria_fixa_txt = ""
-        if provedor_confiavel() and not extenso and not sessao.restrito:
-            contexto_memoria_fixa = memoria_fixa_relevante(
-                self.memoria_fixa, original_message
-            )
-            lembrancas = self._lembrancas_relevantes(mensagem_original)
+        
+        if provedor_confiavel() and not sessao.restrito:
             partes = []
-            if contexto_memoria_fixa:
-                partes.append("INFORMAÇÕES FIXAS DA PYXIE (memory.json):\n" + contexto_memoria_fixa)
+            if not extenso:
+                fixa = memoria_fixa_relevante(self.memoria_fixa, original_message)
+                if fixa:
+                    partes.append("INFORMAÇÕES FIXAS DA PYXIE (memory.json):\n" + fixa)
+            lembrancas = self._lembrancas_relevantes(mensagem_original[:500])
             if lembrancas:
-                partes.append(
-                    "LEMBRANÇAS APRENDIDAS EM CONVERSAS (use só se forem relevantes "
-                    "para a pergunta; nunca para enfeitar a resposta):\n" + lembrancas
-                )
+                partes.append("LEMBRANÇAS APRENDIDAS (use só se forem relevantes):\n" + lembrancas)
             memoria_fixa_txt = "\n\n".join(partes)
 
         # Histórico + entidade: pode ir a qualquer provedor.
@@ -1217,6 +1230,7 @@ class Brain:
             )
         except Exception as erro:
             print(f"[ERRO LLM no fallback]: {erro}")
+            import traceback; traceback.print_exc()
             response = None
             erro_llm = erro
             
@@ -1797,14 +1811,12 @@ class Brain:
         # e sem comandos de memória.
         # ------------------------------------------------------
         if conteudo_extenso:
-            return self._responder_com_llm(
-                sessao,
-                mensagem_original,
-                mensagem_para_ia,
-                original_message,
-                extenso=True,
-                tarefa=tarefa,
+            resposta = self._responder_com_llm(
+                sessao, mensagem_original, mensagem_para_ia,
+                original_message, extenso=True, tarefa=tarefa,
             )
+            self._aprender_em_segundo_plano(mensagem_original, resposta, sessao)
+            return resposta
 
         # ------------------------------------------------------
         # EDIÇÃO DA MEMÓRIA FIXA (memory.json)
@@ -2052,18 +2064,7 @@ class Brain:
             tarefa=tarefa,
         )
 
-        if (
-            resposta
-            and not sessao.restrito
-            and sessao.stm.get_last_assistant_message() == resposta
-            and len(mensagem_original.split()) >= 4
-            and not mensagem_original.rstrip().endswith("?")
-        ):
-            threading.Thread(
-                target=self._aprender_memorias,
-                args=(mensagem_original, resposta, sessao, SIMULAR_MEMORIA),
-                daemon=True,
-            ).start()
+        self._aprender_em_segundo_plano(mensagem_original, resposta, sessao)
 
         return resposta
 

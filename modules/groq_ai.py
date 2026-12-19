@@ -109,7 +109,7 @@ def _chamar(
     # reasoning_effort e browser_search só existem nos modelos gpt-oss;
     # em outros modelos (llama) o Groq devolveria erro 400.
     if _eh_gpt_oss(modelo):
-        argumentos["reasoning_effort"] = "low"
+        argumentos["reasoning_effort"] = "medium" if len(comando) > 600 else "low"
         if com_busca:
             argumentos["tools"] = [{"type": "browser_search"}]
             argumentos["tool_choice"] = "auto"

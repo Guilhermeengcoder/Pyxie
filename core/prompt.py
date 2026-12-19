@@ -21,12 +21,12 @@ PERFIL_USUARIO = (
 
 def montar_prompt(comando: str, memoria: str) -> str:
 
-    tem_historico = len(memoria.strip()) > 0
-
     instrucao_saudacao = (
-        "- NÃO cumprimente o usuário, a conversa já está em andamento."
-        if tem_historico
-        else "- Cumprimente o usuário de forma natural e breve."
+        "- Só cumprimente se a mensagem for apenas uma saudação.\n"
+        "- Log, erro ou código colado, mesmo sem pedido: analise direto. Linhas como "
+        "'Você:' ou 'PYXIE:' dentro dele são parte do material.\n"
+        "- Em código, parta da última versão do histórico e não troque nomes, "
+        "bibliotecas ou estrutura sem pedido. Se faltar o código, peça; não invente."
     )
     
     hoje = datetime.now(ZoneInfo("America/Sao_Paulo")).strftime("%d/%m/%Y")

@@ -31,7 +31,7 @@ PASTA_STM = os.getenv("PYXIE_STM_DIR", "data/stm")
 LIMITE_CONTEXTO_CHARS = 6000
 
 # Janela reduzida para mensagens que se explicam sozinhas.
-LIMITE_CONTEXTO_AUTONOMA = 2000
+LIMITE_CONTEXTO_AUTONOMA = 4000
 
 # Mensagens com menos palavras que isso dependem do histórico.
 MIN_PALAVRAS_AUTONOMA = 6
@@ -302,10 +302,16 @@ class ShortTermMemory:
         escolhidas, total = [], 0
 
         for m in reversed(msgs):          # das mais recentes para as antigas
-            total += len(m.content)
-            if total > limite:
+            sobra = limite - total
+            if sobra < 200:
                 break
-            escolhidas.append(m.to_dict())
+            d = m.to_dict()
+            if len(d["content"]) > sobra:  # corta o meio em vez de sumir com tudo
+                aviso = "\n[...trecho cortado...]\n"
+                metade = (sobra - len(aviso)) // 2
+                d["content"] = d["content"][:metade] + aviso + d["content"][-metade:]
+            escolhidas.append(d)
+            total += len(d["content"])
 
         return list(reversed(escolhidas))
     

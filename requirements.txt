@@ -34,3 +34,7 @@ websockets==16.0
 pdfplumber
 python-docx
 openpyxl
+
+opencv-python
+mediapipe
+pyautogui   # controle de mouse/teclado 

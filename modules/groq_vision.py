@@ -21,7 +21,7 @@ from core.llm_erros import ErroLLM
 
 GROQ_VISION_MODEL = os.getenv("GROQ_VISION_MODEL", "qwen/qwen3.8-27b")
 
-MAX_TOKENS_RESPOSTA = 1000
+MAX_TOKENS_RESPOSTA = 3000
 
 
 def _prompt_visao(pergunta: str, memoria: str) -> str:
@@ -91,9 +91,10 @@ def perguntar_groq_imagem(comando: str, imagem_data_url: str, memoria: str = "")
                 print(f"[usage_groq] {e}")
 
         escolha = response.choices[0]
-        if escolha.finish_reason == "length":
-            raise ErroLLM("groq", "resposta cortada (limite de tokens)")
         texto = escolha.message.content or ""
+        if escolha.finish_reason == "length" and texto:
+            texto = texto.split("<resposta>")[-1]
+            texto += "\n\n(A resposta foi cortada; peça para eu continuar.)"
 
         texto = re.sub(r"<think>.*?</think>", "", texto, flags=re.DOTALL).strip()
         achados = re.findall(r"<resposta>(.*?)</resposta>", texto, flags=re.DOTALL)

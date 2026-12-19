@@ -4,7 +4,7 @@ import time
 import os
 
 from core import llm_config
-from core.filtro_segredos import detectar_segredos
+from core.filtro_segredos import detectar_segredos, ocultar_segredos
 from core.llm_erros import (
     ErroLLM,
     ErroCota,
@@ -192,24 +192,24 @@ def perguntar_llm_detalhado(
         tentativas = ordem
 
     primeiro_erro = None
+    erro_segredo = None
 
     for nome in tentativas:
         ctx = contexto
-        if nome in PROVEDORES_CONFIAVEIS and memoria_fixa:
-            ctx = (memoria_fixa + "\n\n" + contexto).strip()
-
-        # Provedor sem confiança: nada que pareça senha ou chave sai daqui.
-        if nome not in PROVEDORES_CONFIAVEIS:
-            achados = detectar_segredos(f"{pergunta}\n{contexto}")
+        if nome in PROVEDORES_CONFIAVEIS:
+            if longo:
+                ctx = ctx[-8000:]  # o Groq gratuito não aguenta o histórico longo
+            if memoria_fixa:
+                ctx = (memoria_fixa + "\n\n" + ctx).strip()
+        else:
+            ctx = ocultar_segredos(ctx)
+            achados = detectar_segredos(str(pergunta))
             if achados:
-                erro_seg = ErroSegredo(
-                    nome, "possível segredo: " + ", ".join(achados)
-                )
-                # Em conteúdo grande, com outro provedor disponível, só pula o Gemini.
+                erro = ErroSegredo(nome, "possível segredo: " + ", ".join(achados))
                 if longo and len(tentativas) > 1:
-                    primeiro_erro = primeiro_erro or erro_seg
+                    erro_segredo = erro
                     continue
-                raise erro_seg
+                raise erro
 
         extras = {}
         if leve and _PROVEDORES.get(nome, {}).get("sem_busca"):
@@ -241,7 +241,7 @@ def perguntar_llm_detalhado(
                 break  # o erro útil é o primeiro
             raise
 
-    raise primeiro_erro
+    raise primeiro_erro or erro_segredo
 
 
 def perguntar_llm(

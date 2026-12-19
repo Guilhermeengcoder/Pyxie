@@ -18,7 +18,7 @@ _PADROES = [
     ("chave privada", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     (
         "atribuição com valor literal",
-        r"(?i)(?:api[_-]?key|secret|token|passw(?:or)?d|senha)\w*[\"']?\s*[=:]\s*[\"'][^\"'\s]{8,}[\"']",
+        r"(?i)(?:api[_-]?key|secret|token|passw(?:or)?d|senha)\w*[\"']?\s*[=:]\s*[\"'](?!(?:sua|seu|your)_\w*(?:aqui|here)[\"'])[^\"'\s]{8,}[\"']",
     ),
     (
         "linha de .env com valor",
@@ -33,3 +33,16 @@ def detectar_segredos(texto: str) -> list:
     """Lista os tipos de segredo encontrados (vazia se não achar nada)."""
     texto = str(texto or "")
     return [nome for nome, padrao in _COMPILADOS if padrao.search(texto)]
+
+_BLOCO_CHAVE = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)",
+    re.DOTALL,
+)
+
+
+def ocultar_segredos(texto: str) -> str:
+    """Apaga os trechos suspeitos e mantém o resto."""
+    texto = _BLOCO_CHAVE.sub("[segredo removido]", str(texto or ""))
+    for _, padrao in _COMPILADOS:
+        texto = padrao.sub("[segredo removido]", texto)
+    return texto

@@ -1,6 +1,7 @@
 import os
 import secrets
 import uuid
+import time
 from typing import List, Literal, Optional
 from core import sandbox
 
@@ -251,6 +252,8 @@ def perguntar(pergunta: Pergunta):
             (mensagem.strip() or "Resuma o arquivo anexado.")
             + f"\n\n[Arquivo anexado: {arq.nome}]\n```\n{resumo}\n```"
         )
+        
+    inicio = time.perf_counter()
 
     if pergunta.imagem:
         resposta = brain.processar_imagem(
@@ -258,6 +261,8 @@ def perguntar(pergunta: Pergunta):
         )
     else:
         resposta = brain.process(mensagem, chat_id=pergunta.chat_id)
+        
+    print(f"[total] {time.perf_counter() - inicio:.1f}s")
 
     imagem_id = sessao.imagem_pendente
     sessao.imagem_pendente = None
@@ -583,11 +588,6 @@ def perguntar_no_projeto(projeto_id: int, pergunta: PerguntaProjeto):
         "aviso": llm.aviso_da_requisicao(),
     }
     
-class Execucao(BaseModel):
-    linguagem: str
-    codigo: str
-    stdin: str = ""
-
 
 @app.post("/executar", dependencies=[Depends(exigir_token)])
 def executar_codigo(e: Execucao):

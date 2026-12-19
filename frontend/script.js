@@ -3414,6 +3414,7 @@ async function enviarMensagem() {
 
     let respostaTexto = null;
     let deuErro = false;
+    let detalheErro = "";
     let imagemIdResposta = null;   // declare junto de respostaTexto/deuErro
     let arquivoEditado = null;
 
@@ -3442,10 +3443,13 @@ async function enviarMensagem() {
         });
 
         if (!resposta.ok) {
-            let detalhe = "";
-            try { detalhe = (await resposta.json()).detail || ""; } catch (_) { }
-            throw new Error(detalhe || `Erro HTTP: ${resposta.status}`);
-        }
+    let detalhe = "";
+    try {
+        const d = (await resposta.json()).detail;
+        detalhe = typeof d === "string" ? d : JSON.stringify(d);
+    } catch (_) { }
+    throw new Error(`HTTP ${resposta.status}: ${detalhe || resposta.statusText}`);
+}
 
         const dados = await resposta.json();
 
@@ -3471,6 +3475,7 @@ async function enviarMensagem() {
         console.error("Erro ao conversar com a PYXIE:", erro);
 
         deuErro = true;
+        detalheErro = `${erro.name}: ${erro.message}`;
     } finally {
         pendenteId = null;
 
@@ -3490,9 +3495,9 @@ async function enviarMensagem() {
         // Erros aparecem na tela, mas não entram no histórico.
         if (visivel) {
             desenharMensagem(
-                "Desculpe, ocorreu um erro ao tentar falar comigo.",
-                "pyxie"
-            );
+            "Desculpe, ocorreu um erro ao tentar falar comigo.\n\n" + detalheErro,
+            "pyxie"
+        );
         }
         } else if (aindaExiste) {
             registrarMensagem(conversa, "pyxie", respostaTexto, null, imagemIdResposta, arquivoEditado);

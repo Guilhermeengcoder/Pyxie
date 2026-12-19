@@ -57,9 +57,19 @@ def _remoto() -> bool:
     return bool(UPSTASH_URL and UPSTASH_TOKEN)
 
 
+_local = threading.local()
+
+
+def _http():
+    """Uma sessão HTTP por thread, para reaproveitar a conexão."""
+    if not hasattr(_local, "sessao"):
+        _local.sessao = requests.Session()
+    return _local.sessao
+
+
 def _cmd(*args):
     """Executa um comando Redis (ex.: _cmd("GET", "chave")) e devolve o resultado."""
-    r = requests.post(
+    r = _http().post(
         UPSTASH_URL,
         headers={"Authorization": f"Bearer {UPSTASH_TOKEN}"},
         json=list(args),
