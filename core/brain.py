@@ -26,6 +26,7 @@ from core.knowledge import buscar_conhecimento
 from core.reminder import adicionar, listar
 from core.language_pipeline import LanguagePipeline
 from core.decision import decidir
+from core.observability import activity, emit_event
 from core.chat_session import SessionManager, ChatSession
 from core import memory_json
 from core import tavily_search
@@ -1067,7 +1068,8 @@ class Brain:
     def process(self, message, chat_id: str = "default"):
         sessao = self.sessions.get(chat_id)
         with sessao.lock:
-            return self._process(message, chat_id)
+            with activity("processamento", "Processando solicitação"):
+                return self._process(message, chat_id)
 
     def _process(self, message, chat_id: str = "default"):
         sessao = self.sessions.get(chat_id)
@@ -1081,7 +1083,13 @@ class Brain:
             and tem_multiplas_tarefas(texto)
         ):
             respostas = []
-            for tarefa in dividir_tarefas(texto):
+            with activity("tarefas", "Separando a solicitação em tarefas"):
+                tarefas = dividir_tarefas(texto)
+            emit_event(
+                "tarefas", "Solicitação dividida em tarefas",
+                details={"quantidade": len(tarefas)},
+            )
+            for tarefa in tarefas:
                 resp = self._processar_unica(tarefa, sessao)
                 if resp:
                     respostas.append(resp)
@@ -1208,6 +1216,19 @@ class Brain:
             if lembrancas:
                 partes.append("LEMBRANÇAS APRENDIDAS (use só se forem relevantes):\n" + lembrancas)
             memoria_fixa_txt = "\n\n".join(partes)
+            emit_event(
+                "memoria", "Consulta de memória concluída",
+                details={
+                    "memoria_fixa_encontrada": bool(memoria_fixa_txt),
+                    "provedor_confiavel": True,
+                },
+            )
+        else:
+            emit_event(
+                "memoria", "Consulta de memória fixa não realizada",
+                status="skipped",
+                details={"motivo": "provedor_nao_confiavel_ou_sessao_restrita"},
+            )
 
         # Histórico + entidade: pode ir a qualquer provedor.
         contexto_final = (
@@ -1221,13 +1242,17 @@ class Brain:
 
         erro_llm = None
         try:
-            response = perguntar_llm(
-                mensagem_envio,
-                contexto_final,
-                memoria_fixa=memoria_fixa_txt,
-                leve=extenso,
-                tarefa=tarefa,
-            )
+            with activity(
+                "llm", "Gerando resposta com o modelo de linguagem",
+                details={"tarefa": tarefa, "conteudo_extenso": bool(extenso)},
+            ):
+                response = perguntar_llm(
+                    mensagem_envio,
+                    contexto_final,
+                    memoria_fixa=memoria_fixa_txt,
+                    leve=extenso,
+                    tarefa=tarefa,
+                )
         except Exception as erro:
             print(f"[ERRO LLM no fallback]: {erro}")
             import traceback; traceback.print_exc()
@@ -1340,7 +1365,8 @@ class Brain:
 
         print(f"[Tavily] consulta={consulta!r}")
         try:
-            busca = tavily_search.buscar(consulta)
+            with activity("pesquisa_web", "Pesquisando informações na web", details={"servico": "Tavily"}):
+                busca = tavily_search.buscar(consulta)
         except ErroLLM as erro:
             print(f"[Tavily] {erro}")
             return None  # cai no fluxo normal
@@ -1351,9 +1377,13 @@ class Brain:
             print(f"   - {r['titulo']} | {r['url']}")
 
         # Lê o conteúdo completo das primeiras páginas (se falhar, segue só com os trechos).
-        paginas = firecrawl_scrape.ler_varias(
-            [r["url"] for r in busca["resultados"]]
-        )
+        with activity(
+            "leitura_web", "Lendo páginas dos resultados",
+            details={"servico": "Firecrawl", "quantidade_urls": len(busca["resultados"])},
+        ):
+            paginas = firecrawl_scrape.ler_varias(
+                [r["url"] for r in busca["resultados"]]
+            )
 
         fontes = tavily_search.formatar_para_prompt(busca["resultados"])
         if paginas:
@@ -1419,9 +1449,13 @@ class Brain:
             return resposta_final
 
         try:
-            pagina = firecrawl_scrape.ler_pagina(
-                url, firecrawl_scrape.MAX_CHARS_LINK
-            )
+            with activity(
+                "leitura_link", "Lendo o link enviado",
+                details={"servico": "Firecrawl"},
+            ):
+                pagina = firecrawl_scrape.ler_pagina(
+                    url, firecrawl_scrape.MAX_CHARS_LINK
+                )
         except ErroLLM as erro:
             print(f"[Firecrawl] {erro}")
             pagina = None
@@ -1729,8 +1763,9 @@ class Brain:
             # Não passe código por correção linguística: isso pode corrompê-lo.
             processed_message = mensagem_para_ia
         else:
-            resultado = self.language.processar(original_message)
-            processed_message = resultado.get("corrigido") or original_message
+            with activity("preparacao", "Preparando a mensagem"):
+                resultado = self.language.processar(original_message)
+                processed_message = resultado.get("corrigido") or original_message
 
         # Mantém a mensagem original na memória de conversa.
         sessao.stm.add_message("user", mensagem_original)
@@ -1766,12 +1801,30 @@ class Brain:
             # Conteúdo grande ou continuação dele: o roteador só atrapalharia.
             decisao_busca = {"acao": "nenhuma", "busca": False}
         elif not conteudo_extenso:
-            decisao_busca = decidir_busca(
-                mensagem_para_ia[-1000:],   # em texto longo, o pedido costuma estar no fim
-                sessao.ultima_pergunta,
-                self._chaves_memoria(),
-                conversa=self._conversa_recente(sessao, n=2, max_chars=600),
-                tem_imagem=bool(sessao.ultima_imagem_id),
+            with activity(
+                "roteamento_busca",
+                "Avaliando se é necessário pesquisar ou executar uma ação visual",
+            ):
+                decisao_busca = decidir_busca(
+                    mensagem_para_ia[-1000:],   # em texto longo, o pedido costuma estar no fim
+                    sessao.ultima_pergunta,
+                    self._chaves_memoria(),
+                    conversa=self._conversa_recente(sessao, n=2, max_chars=600),
+                    tem_imagem=bool(sessao.ultima_imagem_id),
+                )
+            if decisao_busca:
+                emit_event(
+                    "roteamento_busca", "Decisão do roteador registrada",
+                    details={
+                        "acao": decisao_busca.get("acao", "indefinida"),
+                        "busca": bool(decisao_busca.get("busca", False)),
+                    },
+                )
+        else:
+            emit_event(
+                "roteamento_busca", "Roteador não executado",
+                status="skipped",
+                details={"motivo": "conteudo_extenso"},
             )
             
         # Pergunta sobre as capacidades dela: responde pelo prompt, sem
@@ -1927,8 +1980,17 @@ class Brain:
         # DECISÃO CENTRAL
         # --------------------------------------------------
 
-        decisao = decidir(original_message, sessao.context)
+        with activity("classificacao", "Classificando a intenção da mensagem"):
+            decisao = decidir(original_message, sessao.context)
         categoria = decisao.get("destino")
+        emit_event(
+            "classificacao", "Destino selecionado pelo classificador",
+            details={
+                "destino": categoria or "indefinido",
+                "regra": decisao.get("regra"),
+                "confianca": decisao.get("confianca"),
+            },
+        )
         modulo = categoria
 
         modulos_candidatos = []
