@@ -225,6 +225,406 @@ async function apiFetch(url, opcoes = {}) {
 }
 
 // ========================================
+// STREAMING E OBSERVABILIDADE
+// ========================================
+
+const atividadesPendentes = new Map();
+
+let intervaloCronometroIndicador = null;
+let inicioCronometroIndicador = null;
+
+function formatarDuracao(ms) {
+    const segundos = Math.max(0, Math.ceil(ms / 1000));
+    return `${segundos} ${segundos === 1 ? "segundo" : "segundos"}`;
+}
+
+function atualizarCronometroIndicador() {
+    const indicador = document.getElementById("indicador");
+    const tempo = indicador?.querySelector(".indicador-tempo");
+
+    if (!tempo || !inicioCronometroIndicador) return;
+
+    const decorrido = Date.now() - inicioCronometroIndicador;
+    const segundos = Math.floor(decorrido / 1000);
+
+    const minutos = Math.floor(segundos / 60);
+    const restante = segundos % 60;
+
+    tempo.textContent = minutos > 0
+        ? `${String(minutos).padStart(2, "0")}:${String(restante).padStart(2, "0")}`
+        : `00:${String(restante).padStart(2, "0")}`;
+}
+
+function iniciarCronometroIndicador(inicio) {
+    pararCronometroIndicador();
+
+    inicioCronometroIndicador = inicio;
+
+    atualizarCronometroIndicador();
+
+    intervaloCronometroIndicador = setInterval(
+        atualizarCronometroIndicador,
+        1000
+    );
+}
+
+function pararCronometroIndicador() {
+    if (intervaloCronometroIndicador !== null) {
+        clearInterval(intervaloCronometroIndicador);
+        intervaloCronometroIndicador = null;
+    }
+
+    inicioCronometroIndicador = null;
+}
+
+const CAMPOS_ATIVIDADE_PERMITIDOS = new Set([
+    "servico",
+    "quantidade_urls",
+    "acao",
+    "busca",
+    "destino",
+    "regra",
+    "confianca",
+    "motivo",
+    "conteudo_extenso",
+    "memoria_fixa_encontrada",
+    "provedor_confiavel"
+]);
+
+const CATEGORIAS_ATIVIDADES_VISIVEIS = new Set([
+    "pesquisa_web",
+    "leitura_web",
+    "leitura_link",
+    "tarefas"
+]);
+
+function normalizarAtividadeSSE(evento) {
+    if (!evento || typeof evento !== "object") {
+        return null;
+    }
+
+    const categoria = String(evento.category || "atividade");
+    const status = String(evento.status || "completed");
+
+    // Oculta etapas internas e eventos que não representam trabalho executado.
+    if (!CATEGORIAS_ATIVIDADES_VISIVEIS.has(categoria)) {
+        return null;
+    }
+
+    if (status === "skipped") {
+        return null;
+    }
+
+    // O evento pontual de tarefas complementa a atividade principal.
+    // Evitamos contá-lo como uma segunda atividade independente.
+    if (categoria === "tarefas" && !evento.activity_id) {
+        return null;
+    }
+
+    const detalhes = {};
+
+    if (evento.details && typeof evento.details === "object") {
+        for (const [chave, valor] of Object.entries(evento.details)) {
+            if (
+                CAMPOS_ATIVIDADE_PERMITIDOS.has(chave) &&
+                ["string", "number", "boolean"].includes(typeof valor)
+            ) {
+                detalhes[chave] = valor;
+            }
+        }
+    }
+
+    return {
+        id: String(evento.id || ""),
+        activity_id: String(evento.activity_id || ""),
+        category: categoria.slice(0, 80),
+        description: String(
+            evento.description || "Atividade da PYXIE"
+        ).slice(0, 160),
+        status,
+        timestamp: evento.timestamp || null,
+        details: detalhes
+    };
+}
+
+function atualizarEtapaIndicador(atividade, quantidade) {
+    const indicador = document.getElementById("indicador");
+
+    if (!indicador || !atividade) return;
+
+    const etapa = indicador.querySelector(".indicador-etapa");
+
+    if (!etapa) return;
+
+    const rotulos = {
+        pesquisa_web: "Pesquisando na web...",
+        leitura_web: "Acessando e lendo páginas...",
+        leitura_link: "Lendo o link enviado...",
+        tarefas: "Organizando a solicitação..."
+    };
+
+    const rotulo = rotulos[atividade.category];
+
+    if (!rotulo) return;
+
+    // Só atualiza a etapa quando um processo começa.
+    if (atividade.status !== "running") return;
+
+    etapa.textContent = `${rotulo}(${quantidade})`;
+}
+
+function registrarAtividadePendente(chatId, evento) {
+    const atividade = normalizarAtividadeSSE(evento);
+
+    if (!atividade) return;
+
+    const chave = atividade.activity_id ||
+        atividade.id ||
+        `${atividade.category}:${Date.now()}`;
+
+    let atividades = atividadesPendentes.get(chatId) || [];
+
+    const indice = atividades.findIndex(item =>
+        (item.activity_id || item.id) === chave
+    );
+
+    if (indice >= 0) {
+        atividades[indice] = {
+            ...atividades[indice],
+            ...atividade
+        };
+    } else {
+        atividades.push(atividade);
+    }
+
+    // Limita o histórico de atividades por mensagem.
+    if (atividades.length > 100) {
+        atividades = atividades.slice(-100);
+    }
+
+    atividadesPendentes.set(chatId, atividades);
+
+    atualizarEtapaIndicador(atividade, atividades.length);
+
+    if (pendenteId === chatId) {
+        atualizarPainelIndicador(atividades);
+    }
+}
+
+function criarPainelAtividades(atividades, duracaoMs) {
+    if (!Array.isArray(atividades) || atividades.length === 0) {
+        return null;
+    }
+
+    const processos = new Set(
+        atividades.map(item => item.activity_id || item.id)
+    );
+
+    const quantidade = processos.size;
+
+    const painel = document.createElement("details");
+    painel.className = "painel-atividades";
+
+    painel.style.cssText =
+        "margin:0 0 12px;padding:0;" +
+        "font-size:0.88rem;";
+
+    const resumo = document.createElement("summary");
+
+    const duracao = formatarDuracao(duracaoMs || 0);
+
+    resumo.textContent =
+        `Trabalhou por ${duracao} · Processos (${quantidade})`;
+
+    resumo.style.cssText =
+        "cursor:pointer;font-weight:500;" +
+        "opacity:0.8;";
+
+    const lista = document.createElement("div");
+
+    lista.style.cssText =
+        "display:flex;flex-direction:column;" +
+        "gap:9px;margin-top:12px;padding:4px 0 4px 10px;";
+
+    const rotulosStatus = {
+        running: "Em andamento",
+        completed: "Concluída",
+        failed: "Falhou",
+        skipped: "Ignorada"
+    };
+
+    for (const atividade of atividades) {
+        const item = document.createElement("div");
+
+        item.style.cssText =
+            "display:flex;flex-direction:column;gap:3px;" +
+            "padding-left:10px;" +
+            "border-left:2px solid var(--borda, #777);";
+
+        const descricao = document.createElement("span");
+
+        descricao.textContent =
+            atividade.description || "Atividade da PYXIE";
+
+        descricao.style.fontWeight = "500";
+
+        const status = document.createElement("span");
+
+        status.textContent =
+            rotulosStatus[atividade.status] ||
+            atividade.status ||
+            "Concluída";
+
+        status.style.cssText =
+            "opacity:0.7;font-size:0.8rem;";
+
+        item.append(descricao, status);
+
+        const detalhes = atividade.details || {};
+        const valores = Object.entries(detalhes);
+
+        if (valores.length) {
+            const metadados = document.createElement("span");
+
+            metadados.textContent = valores
+                .map(([chave, valor]) => `${chave}: ${String(valor)}`)
+                .join(" · ");
+
+            metadados.style.cssText =
+                "opacity:0.65;font-size:0.76rem;" +
+                "overflow-wrap:anywhere;";
+
+            item.appendChild(metadados);
+        }
+
+        lista.appendChild(item);
+    }
+
+    painel.append(resumo, lista);
+
+    return painel;
+}
+
+function atualizarPainelIndicador(atividades) {
+    const indicador = document.getElementById("indicador");
+
+    if (!indicador) return;
+
+    const tempo = indicador.querySelector(".indicador-tempo");
+
+    if (!tempo) return;
+
+    const quantidade = Array.isArray(atividades)
+        ? atividades.length
+        : 0;
+
+    tempo.hidden = quantidade === 0;
+
+    if (quantidade > 0) {
+        atualizarCronometroIndicador();
+    }
+}
+
+async function consumirFluxoSSE(resposta, aoReceberAtividade) {
+    const contentType = resposta.headers.get("content-type") || "";
+
+    if (!contentType.includes("text/event-stream")) {
+        throw new Error("A API não retornou um fluxo de atividades válido.");
+    }
+
+    if (!resposta.body) {
+        throw new Error("A resposta da API não possui um fluxo de leitura.");
+    }
+
+    const leitor = resposta.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+
+    let buffer = "";
+    let resultado = null;
+
+    function processarEvento(bloco) {
+        let nomeEvento = "message";
+        const linhasDados = [];
+
+        for (const linha of bloco.split(/\r?\n/)) {
+            if (!linha || linha.startsWith(":")) {
+                continue;
+            }
+
+            if (linha.startsWith("event:")) {
+                nomeEvento = linha.slice(6).trim();
+            } else if (linha.startsWith("data:")) {
+                linhasDados.push(linha.slice(5).replace(/^ /, ""));
+            }
+        }
+
+        if (!linhasDados.length) return;
+
+        let dados;
+
+        try {
+            dados = JSON.parse(linhasDados.join("\n"));
+        } catch (_) {
+            throw new Error("A API enviou um evento em formato inválido.");
+        }
+
+        if (nomeEvento === "activity") {
+            if (typeof aoReceberAtividade === "function") {
+                aoReceberAtividade(dados);
+            }
+        } else if (nomeEvento === "result") {
+            resultado = dados;
+        } else if (nomeEvento === "error") {
+            throw new Error(
+                dados.detail ||
+                dados.message ||
+                "A PYXIE encontrou um erro durante o processamento."
+            );
+        }
+    }
+
+    try {
+        while (true) {
+            const { value, done } = await leitor.read();
+
+            if (done) {
+                buffer += decoder.decode();
+                break;
+            }
+
+            buffer += decoder.decode(value, { stream: true });
+
+            const blocos = buffer.split(/\r?\n\r?\n/);
+            buffer = blocos.pop() || "";
+
+            for (const bloco of blocos) {
+                processarEvento(bloco);
+            }
+        }
+
+        if (buffer.trim()) {
+            processarEvento(buffer);
+        }
+
+
+        } catch (erro) {
+        try {
+            await leitor.cancel();
+        } catch (_) { }
+
+        throw erro;
+    } finally {
+        leitor.releaseLock();
+    }
+
+    if (!resultado || !resultado.resposta) {
+        throw new Error("O fluxo terminou sem uma resposta válida da PYXIE.");
+    }
+
+    return resultado;
+}
+
+// ========================================
 // CONFIGURAÇÕES
 // ========================================
 
@@ -508,11 +908,26 @@ function apagarConversa(id) {
 const arquivosEmMemoria = new WeakMap();
 const LIMITE_ARQUIVO_PERSISTIDO = 150000;
 
-function registrarMensagem(conversa, tipo, texto, miniatura, imagemId, arquivo) {
+function registrarMensagem(conversa, tipo, texto, miniatura, imagemId, arquivo, atividades, duracaoMs) {
     const registro = { tipo: tipo, texto: texto };
 
     if (miniatura) registro.miniatura = miniatura;
     if (imagemId) registro.imagemId = imagemId;
+    if (Array.isArray(atividades) && atividades.length) {
+        registro.atividades = atividades
+            .slice(-100)
+            .map(normalizarAtividadeSSE)
+            .filter(Boolean);
+}
+
+if (
+    tipo === "pyxie" &&
+    Array.isArray(atividades) &&
+    atividades.length &&
+    Number.isFinite(duracaoMs)
+) {
+    registro.duracaoMs = Math.max(0, duracaoMs);
+}
 
     if (arquivo && arquivo.conteudo) {
         if (arquivo.conteudo.length <= LIMITE_ARQUIVO_PERSISTIDO) {
@@ -2234,8 +2649,21 @@ function desenharMensagem(texto, tipo, miniatura, opcoes = {}) {
             acoes.appendChild(guardar);
         }
 
-        mensagem.appendChild(textoMensagem);
-        mensagem.appendChild(acoes);
+        if (Array.isArray(opcoes.atividades) && opcoes.atividades.length) {
+    const painelAtividades = criarPainelAtividades(
+    opcoes.atividades,
+    opcoes.duracaoMs
+);
+
+    if (painelAtividades) {
+        painelAtividades.style.marginTop = "0";
+        painelAtividades.style.marginBottom = "12px";
+        mensagem.appendChild(painelAtividades);
+    }
+}
+
+mensagem.appendChild(textoMensagem);
+mensagem.appendChild(acoes);
     }
 
     chat.appendChild(mensagem);
@@ -2355,6 +2783,8 @@ function renderizarMensagens() {
             conversaId: m.tipo === "pyxie" ? conversa.id : null,
             imagemId: m.imagemId || null,
             arquivo: m.arquivo || arquivosEmMemoria.get(m) || null,
+            atividades: m.atividades || [],
+            duracaoMs: m.duracaoMs || 0,
             rolarParaTopo: ehUltimaMensagem && m.tipo === "pyxie" && respostaRecemChegada
         });
     });
@@ -2891,7 +3321,42 @@ function criarIndicador() {
     indicador.setAttribute("role", "status");
     indicador.setAttribute("aria-label", "PYXIE está pensando");
 
-    indicador.innerHTML = "<span></span><span></span><span></span>";
+const cabecalho = document.createElement("div");
+
+cabecalho.style.cssText =
+    "display:flex;align-items:center;" +
+    "justify-content:space-between;gap:16px;";
+
+const etapa = document.createElement("div");
+
+etapa.className = "indicador-etapa";
+etapa.textContent = "Pensando...";
+
+etapa.style.cssText =
+    "font-size:0.85rem;opacity:0.75;";
+
+const tempo = document.createElement("span");
+
+tempo.className = "indicador-tempo";
+tempo.hidden = true;
+
+tempo.style.cssText =
+    "font-size:0.8rem;opacity:0.6;" +
+    "font-variant-numeric:tabular-nums;" +
+    "white-space:nowrap;";
+
+cabecalho.append(etapa, tempo);
+indicador.appendChild(cabecalho);
+
+const atividades = atividadesPendentes.get(pendenteId) || [];
+
+    if (atividades.length) {
+        const painel = criarPainelAtividades(atividades);
+
+        if (painel) {
+            indicador.appendChild(painel);
+        }
+    }
 
     chat.appendChild(indicador);
 
@@ -3407,10 +3872,14 @@ async function enviarMensagem() {
     removerImagemPendente();
 
     // Desativa controles enquanto processa
-    pendenteId = conversa.id;
+    const inicioProcessamentoMs = Date.now();
 
-    definirCarregando(true);
-    criarIndicador();
+pendenteId = conversa.id;
+
+definirCarregando(true);
+criarIndicador();
+
+iniciarCronometroIndicador(inicioProcessamentoMs);
 
     let respostaTexto = null;
     let deuErro = false;
@@ -3419,9 +3888,11 @@ async function enviarMensagem() {
     let arquivoEditado = null;
 
     try {
+        const usarStream = !conversa.projetoId;
+
         const url = conversa.projetoId
             ? `/projetos/${conversa.projetoId}/perguntar`
-            : "/perguntar";
+            : "/perguntar/stream";
 
         const corpo = conversa.projetoId
             ? { mensagem: texto, imagem: imagem ? imagem.dataUrl : null }
@@ -3451,7 +3922,12 @@ async function enviarMensagem() {
     throw new Error(`HTTP ${resposta.status}: ${detalhe || resposta.statusText}`);
 }
 
-        const dados = await resposta.json();
+        const dados = usarStream
+    ? await consumirFluxoSSE(
+        resposta,
+        evento => registrarAtividadePendente(conversa.id, evento)
+    )
+    : await resposta.json();
 
         if (!dados.resposta) {
             throw new Error("A API não retornou uma resposta válida.");
@@ -3479,11 +3955,21 @@ async function enviarMensagem() {
     } finally {
         pendenteId = null;
 
-        removerIndicador();
+pararCronometroIndicador();
+
+removerIndicador();
 
         // Reativa controles
         definirCarregando(false);
     }
+
+    const duracaoProcessamentoMs =
+    Date.now() - inicioProcessamentoMs;
+
+    const atividadesResposta =
+        atividadesPendentes.get(conversa.id) || [];
+
+    atividadesPendentes.delete(conversa.id);
 
     // A conversa pode ter sido apagada enquanto esperava.
     const aindaExiste = estado.conversas.includes(conversa);
@@ -3500,7 +3986,17 @@ async function enviarMensagem() {
         );
         }
         } else if (aindaExiste) {
-            registrarMensagem(conversa, "pyxie", respostaTexto, null, imagemIdResposta, arquivoEditado);
+
+registrarMensagem(
+    conversa,
+    "pyxie",
+    respostaTexto,
+    null,
+    imagemIdResposta,
+    arquivoEditado,
+    atividadesResposta,
+    duracaoProcessamentoMs
+);
 
         if (visivel) {
             // Redesenha para habilitar o botão de regeneração na última resposta.

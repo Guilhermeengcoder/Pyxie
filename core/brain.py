@@ -9,6 +9,7 @@ import time
 import unicodedata
 import threading
 import json
+import operator
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -26,6 +27,7 @@ from core.knowledge import buscar_conhecimento
 from core.reminder import adicionar, listar
 from core.language_pipeline import LanguagePipeline
 from core.decision import decidir
+from core.observability import activity, emit_event
 from core.chat_session import SessionManager, ChatSession
 from core import memory_json
 from core import tavily_search
@@ -75,29 +77,32 @@ def normalizar(texto):
 
 
 def parece_codigo_ou_prompt_extenso(texto: str) -> bool:
-    """
-    Detecta código, prompts e textos longos que devem chegar INTEIROS
-    ao modelo, sem atalhos, sem divisão em tarefas e sem correção.
-    """
+    """Código, logs e textos longos vão inteiros ao modelo.
+    Só ter várias linhas não basta."""
     texto = str(texto or "")
 
-    if (
-        len(texto) >= LIMITE_CHARS_EXTENSO
-        or texto.count("\n") >= LIMITE_LINHAS_EXTENSO
-        or "```" in texto
-        or "~~~" in texto
+    if len(texto) >= LIMITE_CHARS_EXTENSO or "```" in texto or "~~~" in texto:
+        return True
+
+    # Saudação + pedido em outra linha: evita responder só "oi".
+    if "\n" in texto.strip() and re.match(
+        r"(?i)\s*(?:pyxie\W+)?(?:bom dia|boa tarde|boa noite|oi\b|ol[aá]\b|eai\b|fala\b|salve\b|opa\b)",
+        texto,
     ):
         return True
 
-    padroes_codigo = (
+    padroes = (
         r"(?m)^\s*(?:const|let|var|function|async\s+function|class|import|export)\s+",
         r"(?m)^\s*(?:def|class|from|import)\s+",
         r"(?m)^\s*(?:if|for|while|try|except|return)\b.*:",
         r"(?m)^\s*<\s*(?:!doctype|html|script|div|body)\b",
         r"(?m)^\s*[{[]\s*[\"']?[\w-]+[\"']?\s*:",
         r"\b(?:console\.log|document\.|window\.|addEventListener|=>)\b",
+        r"(?m)[;{}]\s*$",
+        r"(?m)^\s*(?:#include|Traceback|File \"|Exception in|at \S+\(|PS [A-Z]:\\|INFO:|\[\w+\] |SELECT\s.+\sFROM\b)",
+        r"\b\w+(?:Error|Exception):",
     )
-    return any(re.search(padrao, texto, re.IGNORECASE) for padrao in padroes_codigo)
+    return any(re.search(p, texto, re.IGNORECASE) for p in padroes)
 
 
 def pedido_expresso_desfazer(texto: str) -> bool:
@@ -174,38 +179,47 @@ def detectar_nome_apresentado(mensagem: str):
     return None
 
 
-def calcular_seguro(expression: str):
-    """
-    Avalia expressões matemáticas simples sem usar eval().
-    Suporta: + - * / ** () e números decimais.
-    Lança ValueError se a expressão contiver algo não permitido.
-    """
+_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+        ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv,
+        ast.Mod: operator.mod, ast.Pow: operator.pow,
+        ast.USub: operator.neg, ast.UAdd: operator.pos}
+
+_COMANDO_CALCULO = re.compile(
+    r"^\s*(?:pyxie\s*[,:]?\s*)?(?:calcule|calcular|calcula|quanto\s+(?:é|e)|"
+    r"qual\s+(?:é|e)\s+o\s+resultado\s+de|resolva\s+a\s+conta)\s*:?", re.I)
+
+
+def extrair_expressao(mensagem):
+    """Devolve a conta escrita na mensagem, ou None se não for uma conta."""
+    t = _COMANDO_CALCULO.sub("", mensagem).strip().rstrip("?!. =")
+    t = re.sub(r"\d{1,3}(?:\.\d{3})+(?!\d)", lambda m: m[0].replace(".", ""), t)  # 1.000
+    t = re.sub(r"(?<=\d),(?=\d)", ".", t)                  # 2,5
+    t = re.sub(r"(?<=[\d)])\s*[x×]\s*(?=[\d(])", "*", t)   # 3 x 4
+    t = t.replace("÷", "/").replace("^", "**")
+    if not re.fullmatch(r"[\d\s.+\-*/%()]+", t) or len(t) > 100:
+        return None
+    return t
+
+
+def calcular_seguro(expressao):
+    def avaliar(no):
+        if isinstance(no, ast.Constant) and type(no.value) in (int, float):
+            return no.value
+        if isinstance(no, ast.UnaryOp) and type(no.op) in _OPS:
+            return _OPS[type(no.op)](avaliar(no.operand))
+        if isinstance(no, ast.BinOp) and type(no.op) in _OPS:
+            a, b = avaliar(no.left), avaliar(no.right)
+            if isinstance(no.op, ast.Pow) and (abs(a) > 10**6 or abs(b) > 100):
+                raise ValueError("potência grande demais")
+            r = _OPS[type(no.op)](a, b)
+            if abs(r) > 10**100:
+                raise ValueError("número grande demais")
+            return r
+        raise ValueError("operação não permitida")
     try:
-        tree = ast.parse(expression, mode="eval")
-    except SyntaxError:
-        raise ValueError("Expressão inválida.")
-
-    NODES_PERMITIDOS = (
-        ast.Expression,
-        ast.BinOp,
-        ast.UnaryOp,
-        ast.Constant,
-        ast.Add,
-        ast.Sub,
-        ast.Mult,
-        ast.Div,
-        ast.FloorDiv,
-        ast.Mod,
-        ast.Pow,
-        ast.USub,
-        ast.UAdd,
-    )
-
-    for node in ast.walk(tree):
-        if not isinstance(node, NODES_PERMITIDOS):
-            raise ValueError(f"Operação não permitida: {type(node).__name__}")
-
-    return eval(compile(tree, "<string>", "eval"))
+        return avaliar(ast.parse(expressao, mode="eval").body)
+    except (SyntaxError, TypeError, ArithmeticError) as e:
+        raise ValueError(str(e))
 
 
 def perguntar_llm_seguro(pergunta, contexto):
@@ -1067,7 +1081,8 @@ class Brain:
     def process(self, message, chat_id: str = "default"):
         sessao = self.sessions.get(chat_id)
         with sessao.lock:
-            return self._process(message, chat_id)
+            with activity("processamento", "Processando solicitação"):
+                return self._process(message, chat_id)
 
     def _process(self, message, chat_id: str = "default"):
         sessao = self.sessions.get(chat_id)
@@ -1081,7 +1096,13 @@ class Brain:
             and tem_multiplas_tarefas(texto)
         ):
             respostas = []
-            for tarefa in dividir_tarefas(texto):
+            with activity("tarefas", "Separando a solicitação em tarefas"):
+                tarefas = dividir_tarefas(texto)
+            emit_event(
+                "tarefas", "Solicitação dividida em tarefas",
+                details={"quantidade": len(tarefas)},
+            )
+            for tarefa in tarefas:
                 resp = self._processar_unica(tarefa, sessao)
                 if resp:
                     respostas.append(resp)
@@ -1208,6 +1229,19 @@ class Brain:
             if lembrancas:
                 partes.append("LEMBRANÇAS APRENDIDAS (use só se forem relevantes):\n" + lembrancas)
             memoria_fixa_txt = "\n\n".join(partes)
+            emit_event(
+                "memoria", "Consulta de memória concluída",
+                details={
+                    "memoria_fixa_encontrada": bool(memoria_fixa_txt),
+                    "provedor_confiavel": True,
+                },
+            )
+        else:
+            emit_event(
+                "memoria", "Consulta de memória fixa não realizada",
+                status="skipped",
+                details={"motivo": "provedor_nao_confiavel_ou_sessao_restrita"},
+            )
 
         # Histórico + entidade: pode ir a qualquer provedor.
         contexto_final = (
@@ -1221,13 +1255,17 @@ class Brain:
 
         erro_llm = None
         try:
-            response = perguntar_llm(
-                mensagem_envio,
-                contexto_final,
-                memoria_fixa=memoria_fixa_txt,
-                leve=extenso,
-                tarefa=tarefa,
-            )
+            with activity(
+                "llm", "Gerando resposta com o modelo de linguagem",
+                details={"tarefa": tarefa, "conteudo_extenso": bool(extenso)},
+            ):
+                response = perguntar_llm(
+                    mensagem_envio,
+                    contexto_final,
+                    memoria_fixa=memoria_fixa_txt,
+                    leve=extenso,
+                    tarefa=tarefa,
+                )
         except Exception as erro:
             print(f"[ERRO LLM no fallback]: {erro}")
             import traceback; traceback.print_exc()
@@ -1340,7 +1378,8 @@ class Brain:
 
         print(f"[Tavily] consulta={consulta!r}")
         try:
-            busca = tavily_search.buscar(consulta)
+            with activity("pesquisa_web", "Pesquisando informações na web", details={"servico": "Tavily"}):
+                busca = tavily_search.buscar(consulta)
         except ErroLLM as erro:
             print(f"[Tavily] {erro}")
             return None  # cai no fluxo normal
@@ -1351,9 +1390,13 @@ class Brain:
             print(f"   - {r['titulo']} | {r['url']}")
 
         # Lê o conteúdo completo das primeiras páginas (se falhar, segue só com os trechos).
-        paginas = firecrawl_scrape.ler_varias(
-            [r["url"] for r in busca["resultados"]]
-        )
+        with activity(
+            "leitura_web", "Lendo páginas dos resultados",
+            details={"servico": "Firecrawl", "quantidade_urls": len(busca["resultados"])},
+        ):
+            paginas = firecrawl_scrape.ler_varias(
+                [r["url"] for r in busca["resultados"]]
+            )
 
         fontes = tavily_search.formatar_para_prompt(busca["resultados"])
         if paginas:
@@ -1419,9 +1462,13 @@ class Brain:
             return resposta_final
 
         try:
-            pagina = firecrawl_scrape.ler_pagina(
-                url, firecrawl_scrape.MAX_CHARS_LINK
-            )
+            with activity(
+                "leitura_link", "Lendo o link enviado",
+                details={"servico": "Firecrawl"},
+            ):
+                pagina = firecrawl_scrape.ler_pagina(
+                    url, firecrawl_scrape.MAX_CHARS_LINK
+                )
         except ErroLLM as erro:
             print(f"[Firecrawl] {erro}")
             pagina = None
@@ -1729,8 +1776,9 @@ class Brain:
             # Não passe código por correção linguística: isso pode corrompê-lo.
             processed_message = mensagem_para_ia
         else:
-            resultado = self.language.processar(original_message)
-            processed_message = resultado.get("corrigido") or original_message
+            with activity("preparacao", "Preparando a mensagem"):
+                resultado = self.language.processar(original_message)
+                processed_message = resultado.get("corrigido") or original_message
 
         # Mantém a mensagem original na memória de conversa.
         sessao.stm.add_message("user", mensagem_original)
@@ -1766,12 +1814,30 @@ class Brain:
             # Conteúdo grande ou continuação dele: o roteador só atrapalharia.
             decisao_busca = {"acao": "nenhuma", "busca": False}
         elif not conteudo_extenso:
-            decisao_busca = decidir_busca(
-                mensagem_para_ia[-1000:],   # em texto longo, o pedido costuma estar no fim
-                sessao.ultima_pergunta,
-                self._chaves_memoria(),
-                conversa=self._conversa_recente(sessao, n=2, max_chars=600),
-                tem_imagem=bool(sessao.ultima_imagem_id),
+            with activity(
+                "roteamento_busca",
+                "Avaliando se é necessário pesquisar ou executar uma ação visual",
+            ):
+                decisao_busca = decidir_busca(
+                    mensagem_para_ia[-1000:],   # em texto longo, o pedido costuma estar no fim
+                    sessao.ultima_pergunta,
+                    self._chaves_memoria(),
+                    conversa=self._conversa_recente(sessao, n=2, max_chars=600),
+                    tem_imagem=bool(sessao.ultima_imagem_id),
+                )
+            if decisao_busca:
+                emit_event(
+                    "roteamento_busca", "Decisão do roteador registrada",
+                    details={
+                        "acao": decisao_busca.get("acao", "indefinida"),
+                        "busca": bool(decisao_busca.get("busca", False)),
+                    },
+                )
+        else:
+            emit_event(
+                "roteamento_busca", "Roteador não executado",
+                status="skipped",
+                details={"motivo": "conteudo_extenso"},
             )
             
         # Pergunta sobre as capacidades dela: responde pelo prompt, sem
@@ -1927,8 +1993,17 @@ class Brain:
         # DECISÃO CENTRAL
         # --------------------------------------------------
 
-        decisao = decidir(original_message, sessao.context)
+        with activity("classificacao", "Classificando a intenção da mensagem"):
+            decisao = decidir(original_message, sessao.context)
         categoria = decisao.get("destino")
+        emit_event(
+            "classificacao", "Destino selecionado pelo classificador",
+            details={
+                "destino": categoria or "indefinido",
+                "regra": decisao.get("regra"),
+                "confianca": decisao.get("confianca"),
+            },
+        )
         modulo = categoria
 
         modulos_candidatos = []
@@ -1993,22 +2068,20 @@ class Brain:
                     return resposta_final
 
         if modulo == "calculo":
-            expression = (
-                processed_message.replace("calcule", "").replace("quanto e", "").strip()
-            )
-            try:
-                result = calcular_seguro(expression)
-                resposta_final = self.personality.aplicar(f"O resultado é {result}")
+            expressao = extrair_expressao(mensagem_para_ia)  # texto original
+            if expressao:
+                try:
+                    r = calcular_seguro(expressao)
+                    if isinstance(r, float):
+                        r = round(r, 10)
+                        r = int(r) if r.is_integer() else r
+                    texto = f"O resultado é {str(r).replace('.', ',')}"
+                except ValueError:
+                    texto = "Não consegui calcular essa conta."
+                resposta_final = self.personality.aplicar(texto)
                 self._finalizar(sessao, message, resposta_final)
                 return resposta_final
-            except (ValueError, ZeroDivisionError):
-                pass
-
-            resposta_final = self.personality.aplicar(
-                "Não consegui calcular essa conta."
-            )
-            self._finalizar(sessao, message, resposta_final)
-            return resposta_final
+            # Não é uma conta direta: segue para o modelo.
 
         # --------------------------------------------------
         # BUSCA NA WEB — padrão para qualquer fato (roteador)

@@ -2,6 +2,10 @@ import os
 import secrets
 import uuid
 import time
+import asyncio
+import json
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import List, Literal, Optional
 from core import sandbox
 
@@ -11,11 +15,12 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 
 from core import edicao_arquivo
 from core import usage_groq
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from core import cloudflare_imagem
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from core.brain import brain
+from core.observability import ObservabilitySession, bind_observability
 from core import usage
 from core import usage_gemini
 from modules.groq_ai import GROQ_MODEL
@@ -41,6 +46,31 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
+
+
+# Processamentos SSE usam um executor próprio. Assim, uma desconexão do
+# cliente não libera a vaga enquanto a chamada síncrona ao modelo continua.
+MAX_STREAM_PROCESSOS = 4
+_STREAM_EXECUTOR = ThreadPoolExecutor(
+    max_workers=MAX_STREAM_PROCESSOS,
+    thread_name_prefix="pyxie-stream",
+)
+_STREAM_SLOTS = threading.BoundedSemaphore(MAX_STREAM_PROCESSOS)
+_STREAM_FUTURES: set[Future] = set()
+_STREAM_FUTURES_LOCK = threading.Lock()
+
+
+def _registrar_stream(futuro: Future) -> None:
+    """Acompanha a Future e libera a vaga somente quando ela terminar."""
+    with _STREAM_FUTURES_LOCK:
+        _STREAM_FUTURES.add(futuro)
+
+    def _ao_concluir(concluido: Future) -> None:
+        with _STREAM_FUTURES_LOCK:
+            _STREAM_FUTURES.discard(concluido)
+        _STREAM_SLOTS.release()
+
+    futuro.add_done_callback(_ao_concluir)
 
 
 def exigir_token(x_pyxie_token: Optional[str] = Header(default=None)):
@@ -274,6 +304,156 @@ def perguntar(pergunta: Pergunta):
         "uso": _uso_atual(),
         "aviso": llm.aviso_da_requisicao(),
     }
+
+
+@app.post("/perguntar/stream", dependencies=[Depends(exigir_token)])
+async def perguntar_stream(pergunta: Pergunta):
+    """
+    Versão SSE de /perguntar.
+
+    O processamento completo continua em uma thread dedicada, preservando
+    o rastreamento do provedor. A sessão de observabilidade é vinculada
+    nessa mesma thread e seus eventos são consumidos pela resposta HTTP.
+    """
+    observabilidade = ObservabilitySession(chat_id=pergunta.chat_id)
+
+    def _executar_com_observabilidade():
+        try:
+            with bind_observability(observabilidade):
+                # Reutiliza toda a validação e o fluxo já existentes em
+                # /perguntar, sem duplicar regras para anexos, imagens etc.
+                return perguntar(pergunta)
+        finally:
+            observabilidade.finish()
+
+    async def _gerar_eventos():
+        vaga_adquirida = _STREAM_SLOTS.acquire(blocking=False)
+        if not vaga_adquirida:
+            dados = json.dumps(
+                {
+                    "status_code": 503,
+                    "detail": "Limite de processamentos simultâneos atingido. Tente novamente.",
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            yield f"event: error\ndata: {dados}\n\n"
+            return
+
+        tarefa = None
+        future_registrada = False
+
+        try:
+            try:
+                tarefa = _STREAM_EXECUTOR.submit(_executar_com_observabilidade)
+            except Exception:
+                # Se o executor não aceitar a tarefa, a vaga ainda pertence
+                # a esta requisição e precisa ser liberada aqui.
+                _STREAM_SLOTS.release()
+                vaga_adquirida = False
+                raise
+
+            _registrar_stream(tarefa)
+            future_registrada = True
+
+            # Drena os eventos até a thread concluir e a fila ser esvaziada.
+            while True:
+                evento = await asyncio.to_thread(
+                    observabilidade.next_event, 0.5
+                )
+
+                if evento is not None:
+                    # Não transmitir detalhes que possam conter o texto da
+                    # tarefa ou outros dados da solicitação.
+                    evento_publico = dict(evento)
+                    detalhes = evento_publico.get("details") or {}
+                    chaves_seguras = {
+                        "servico",
+                        "quantidade_urls",
+                        "conteudo_extenso",
+                        "quantidade_tarefas",
+                        "acao",
+                        "busca",
+                        "destino",
+                        "regra",
+                        "confianca",
+                        "motivo",
+                        "provedor_confiavel",
+                        "memoria_fixa_encontrada",
+                        "erro_tipo",
+                    }
+                    evento_publico["details"] = {
+                        chave: valor
+                        for chave, valor in detalhes.items()
+                        if chave in chaves_seguras
+                        and isinstance(valor, (str, int, float, bool))
+                    }
+
+                    dados = json.dumps(
+                        evento_publico,
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
+                    yield f"event: activity\ndata: {dados}\n\n"
+
+                elif observabilidade.finished:
+                    break
+                else:
+                    # Mantém a conexão viva durante etapas demoradas sem
+                    # gerar eventos artificiais de atividade.
+                    yield ": keep-alive\n\n"
+
+            try:
+                # shield impede o cancelamento do Future subjacente se o
+                # cliente desconectar durante a espera pelo resultado.
+                resultado = await asyncio.shield(asyncio.wrap_future(tarefa))
+            except HTTPException as erro:
+                dados = json.dumps(
+                    {
+                        "status_code": erro.status_code,
+                        "detail": erro.detail,
+                    },
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+                yield f"event: error\ndata: {dados}\n\n"
+            except Exception as erro:
+                print(f"[perguntar stream] {type(erro).__name__}: {erro}")
+                dados = json.dumps(
+                    {"detail": "Não foi possível processar a solicitação."},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+                yield f"event: error\ndata: {dados}\n\n"
+            else:
+                dados = json.dumps(
+                    resultado,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    default=str,
+                )
+                yield f"event: result\ndata: {dados}\n\n"
+
+        except asyncio.CancelledError:
+            # A desconexão não interrompe com segurança uma chamada síncrona
+            # já iniciada. A Future continua no executor e seu callback
+            # libera a vaga somente quando o processamento realmente acabar.
+            raise
+        finally:
+            # Depois do registro, a vaga pertence ao callback da Future.
+            # Antes disso, esta coroutine ainda é responsável por liberá-la.
+            if not future_registrada and vaga_adquirida:
+                _STREAM_SLOTS.release()
+
+    return StreamingResponse(
+        _gerar_eventos(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
 
 
 
